@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">رادار العروض</string>
+    <string name="app_subtitle">مكتشف التخفيضات الحقيقية</string>
+
+    <!-- Bottom Navigation -->
+    <string name="nav_deals">العروض</string>
+    <string name="nav_watches">المراقبة والتنبيهات</string>
+    <string name="nav_stores">المتاجر والروابط</string>
+    <string name="nav_settings">الإعدادات</string>
+
+    <!-- Deals Feed -->
+    <string name="deals_header_title">رادار العروض</string>
+    <string name="deals_header_subtitle">بحث شامل ومقارنة السعر الواصل بالريال</string>
+    <string name="search_hint">ابحث عن أي منتج (مثال: samsung s26+، مكينة قهوة)</string>
+    <string name="search_button">بحث</string>
+    <string name="strict_mode">مطابقة دقيقة</string>
+    <string name="loose_mode">مطابقة مرنة</string>
+    <string name="max_price_hint">أقصى سعر (ر.س)</string>
+    <string name="filter_all">الكل</string>
+    <string name="filter_domestic">محلي</string>
+    <string name="filter_international">دولي</string>
+    <string name="filter_genuine_drops">تخفيض حقيقي</string>
+    <string name="buy_now">شراء الآن</string>
+    <string name="save_deal">♡ حفظ</string>
+    <string name="saved_deal">♥ محفوظ</string>
+    <string name="currency_sar">ر.س</string>
+    <string name="landed_breakdown">تفصيل التكلفة الواصلة</string>
+    <string name="item_price_label">سعر المنتج</string>
+    <string name="shipping_label">الشحن</string>
+    <string name="customs_label">الجمارك</string>
+    <string name="vat_label">ضريبة ١٥٪</string>
+    <string name="total_landed_label">الإجمالي الواصل</string>
+    <string name="free_shipping">مجاني</string>
+    <string name="domestic_badge">متجر محلي</string>
+    <string name="international_badge">شحن دولي</string>
+    <string name="empty_deals_title">ابدأ البحث لاكتشاف أفضل العروض</string>
+    <string name="empty_deals_subtitle">جرّب البحث عن Raspberry Pi 5 8GB أو CrowView Note أو portable monitor USB-C أو foldable keyboard أو USB-C hub HDMI PD أو samsung s26+</string>
+    <string name="no_results_title">لا توجد نتائج مطابقة حالياً</string>
+    <string name="no_results_subtitle">تم استبعاد الإكسسوارات والقطع غير المطابقة تلقائياً. جرّب المطابقة المرنة أو تعديل الحد الأقصى للسعر.</string>
+    <string name="searching_stores">جاري فحص المتاجر المفعلة…</string>
+    <string name="watch_this_query">مراقبة هذا البحث</string>
+    <string name="ai_analyze">تحليل الذكاء الاصطناعي</string>
+
+    <!-- Watches & Saved Deals -->
+    <string name="watches_tab_active">قائمة المراقبة</string>
+    <string name="watches_tab_saved">العروض المحفوظة</string>
+    <string name="add_watch">إضافة مراقبة جديدة</string>
+    <string name="edit_watch">تعديل المراقبة</string>
+    <string name="watch_query_label">عبارة البحث أو رابط المنتج</string>
+    <string name="watch_target_price_label">السعر المستهدف بالريال (اختياري)</string>
+    <string name="save">حفظ</string>
+    <string name="cancel">إلغاء</string>
+    <string name="delete">حذف</string>
+    <string name="price_history_title">سجل الأسعار (٩٠ يوماً)</string>
+    <string name="no_history_yet">لا توجد قراءات تاريخية كافية بعد</string>
+    <string name="run_check_now">فحص المراقبات الآن</string>
+    <string name="empty_watches_title">لا توجد منتجات تحت المراقبة</string>
+    <string name="empty_watches_subtitle">أضف أي منتج وسينبهك الرادار فور انخفاض سعره الحقيقي</string>
+    <string name="empty_saved_title">لا توجد عروض محفوظة</string>
+    <string name="empty_saved_subtitle">اضغط على حفظ في أي عرض للرجوع إليه لاحقاً</string>
+
+    <!-- Stores & Custom URLs -->
+    <string name="stores_header_subtitle">إدارة المتاجر المحلية والدولية وقواعد الشحن</string>
+    <string name="add_custom_url">إضافة متجر أو رابط منتج</string>
+    <string name="custom_store_name">اسم المتجر أو المنتج</string>
+    <string name="custom_store_url">رابط البحث (مع {q}) أو رابط المنتج المباشر</string>
+    <string name="test_store">اختبار</string>
+    <string name="shipping_fee_label">رسوم الشحن</string>
+    <string name="free_threshold_label">حد الشحن المجاني</string>
+    <string name="edit_shipping">تعديل الشحن</string>
+
+    <!-- Settings -->
+    <string name="settings_background_title">الفحص التلقائي في الخلفية</string>
+    <string name="settings_interval_label">فترة الفحص</string>
+    <string name="settings_wifi_only">عبر الواي فاي فقط</string>
+    <string name="settings_battery_not_low">عدم الفحص عند انخفاض البطارية</string>
+    <string name="settings_muted_words">الكلمات المستبعدة</string>
+    <string name="settings_add_muted_word">إضافة كلمة مستبعدة</string>
+    <string name="settings_aliexpress_trust">حماية ثقة بائعي AliExpress</string>
+    <string name="settings_min_rating">أدنى تقييم للبائع</string>
+    <string name="settings_min_orders">أدنى عدد طلبات</string>
+    <string name="settings_customs_title">نسبة الجمارك الدولية (%)</string>
+    <string name="settings_gemini_title">تقييم الصفقات عبر Gemini (اختياري)</string>
+    <string name="settings_gemini_hint">مفتاح GEMINI_API_KEY المجاني (يُحفظ مشفراً على الجهاز)</string>
+    <string name="settings_backup_title">النسخ الاحتياطي والاستعادة (JSON)</string>
+    <string name="export_json">تصدير نسخة JSON</string>
+    <string name="import_json">استيراد نسخة JSON</string>
+    <string name="request_notifications_permission">تفعيل إذن الإشعارات للتنبيه الفوري</string>
+
+    <!-- Notification Channel -->
+    <string name="notif_channel_name">تنبيهات انخفاض الأسعار</string>
+    <string name="notif_channel_desc">إشعارات فورية عند تحقق السعر المستهدف أو انخفاض حقيقي</string>
+</resources>

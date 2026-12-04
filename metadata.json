@@ -1,0 +1,6 @@
+{
+  "name": "رادار العروض",
+  "description": "رادار العروض وتخفيضات الأسعار الشامل بالريال السعودي مع مقارنة التكلفة الواصلة وسجل الأسعار لـ ٩٠ يوماً",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
