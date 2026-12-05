@@ -17,8 +17,11 @@ android {
     applicationId = "com.aistudio.dealradar.qrxmza"
     minSdk = 26
     targetSdk = 35
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = 2
+    versionName = "1.1"
+
+    // Public GitHub repo whose Releases are checked for app updates (no token needed or stored)
+    buildConfigField("String", "UPDATE_REPO", "\"Gzesl/Deals-app\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -126,6 +129,7 @@ dependencies {
   implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
+  implementation(libs.okhttp.dnsoverhttps)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   implementation(libs.androidx.work.runtime.ktx)

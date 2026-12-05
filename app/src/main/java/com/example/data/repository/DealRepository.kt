@@ -126,6 +126,7 @@ class DealRepository(context: Context) {
         for ((store, fetchResult) in fetchResults) {
             if (fetchResult.usedWebViewFallback) webViewCount++
             var matchedForStore = 0
+            var implausibleForStore = 0
 
             for (raw in fetchResult.listings) {
                 if (!store.isDirectProductUrl && effectiveQuery.isNotBlank()) {
@@ -158,6 +159,12 @@ class DealRepository(context: Context) {
                     store = store,
                     customsRatePercent = settings.customsRatePercent
                 )
+
+                // Reject misread prices (installments, cashback, points, delivery fees) far below what this product costs
+                if (!QueryAndFilterEngine.isPricePlausible(raw.title, breakdown.itemPriceSar)) {
+                    implausibleForStore++
+                    continue
+                }
 
                 if (effectiveMaxPrice != null && breakdown.totalLandedSar > effectiveMaxPrice) {
                     continue
@@ -245,7 +252,8 @@ class DealRepository(context: Context) {
                 matchedCount = matchedForStore,
                 rawExtractedCount = fetchResult.listings.size,
                 usedWebViewFallback = fetchResult.usedWebViewFallback,
-                errorMessage = fetchResult.errorMessage
+                errorMessage = fetchResult.errorMessage,
+                implausiblePriceCount = implausibleForStore
             )
         }
 
@@ -253,7 +261,8 @@ class DealRepository(context: Context) {
             priceHistoryDao.insertObservations(newObservations)
         }
 
-        // Hide suspicious listings priced < 55% of median across other stores, and sort flat by lowest Landed SAR across ALL stores
+        // Hide suspicious listings (< 55% of other stores' median, or a wild outlier within this search),
+        // and sort flat by lowest Landed SAR across ALL stores
         val safeDeals = QueryAndFilterEngine.filterSuspiciousLowPrices(allProcessedDeals)
             .sortedBy { it.breakdown.totalLandedSar }
 

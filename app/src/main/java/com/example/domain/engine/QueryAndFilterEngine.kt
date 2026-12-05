@@ -43,7 +43,13 @@ object QueryAndFilterEngine {
         "كيبورد قابل للطي" to "foldable keyboard",
         "لوحة مفاتيح قابلة للطي" to "foldable keyboard",
         "كيبورد متنقل" to "mini keyboard",
-        "لوحة مفاتيح متنقلة" to "mini keyboard"
+        "لوحة مفاتيح متنقلة" to "mini keyboard",
+        "ماك بوك" to "macbook",
+        "بلاي ستيشن" to "playstation",
+        "زد فولد" to "z fold",
+        "زد فليب" to "z flip",
+        "ستيم ديك" to "steam deck",
+        "ون بلس" to "oneplus"
     )
 
     private val WORD_TRANSLATIONS = mapOf(
@@ -104,7 +110,20 @@ object QueryAndFilterEngine {
         "لابديك" to "lapdeck",
         "محول" to "hub",
         "هوب" to "hub",
-        "ديكس" to "dex"
+        "ديكس" to "dex",
+        "فولد" to "fold",
+        "فليب" to "flip",
+        "زد" to "z",
+        "نوت" to "note",
+        "بكسل" to "pixel",
+        "بيكسل" to "pixel",
+        "ايربودز" to "airpods",
+        "إيربودز" to "airpods",
+        "بادز" to "buds",
+        "ريدمي" to "redmi",
+        "ونبلس" to "oneplus",
+        "قيمنق" to "gaming",
+        "ألعاب" to "gaming"
     )
 
     // Always excluded unless explicitly requested in the search query
@@ -220,6 +239,22 @@ object QueryAndFilterEngine {
             .trim()
     }
 
+    // Splits "<product> with <freebie>" bundle titles so included chargers/cases don't disqualify the product.
+    private val BUNDLE_SPLIT_REGEX = Regex(
+        """(?i)\s(?:with|w/|including|includes|incl\.?|bundle|plus\s+free|\+)\s|\s(?:مع|يشمل|يتضمن|\+)\s|\s\|\s"""
+    )
+
+    // "Spigen Tough Armor for Galaxy Z Fold 8" — the product is FOR the queried model, not the model itself.
+    private val FOR_MODEL_REGEX = Regex(
+        """(?i)\b(?:for|compatible\s+with|fits|designed\s+for|made\s+for)\b|متوافق\s+مع|متوافقة\s+مع|لجهاز|لجوال|لهاتف|مخصص\s+ل"""
+    )
+
+    private val BRAND_TOKENS = setOf(
+        "samsung", "galaxy", "apple", "iphone", "google", "xiaomi", "redmi", "huawei", "honor",
+        "oneplus", "sony", "lenovo", "asus", "acer", "dell", "hp", "msi", "lg", "nokia", "oppo",
+        "vivo", "realme", "motorola", "anker", "ugreen", "baseus", "logitech", "microsoft"
+    )
+
     /**
      * Determines whether a listing should be kept given query, strict/loose mode, and muted words.
      */
@@ -242,14 +277,18 @@ object QueryAndFilterEngine {
         val rawNorm = normalizeForMatching(rawQuery)
         val titleNorm = normalizeForMatching(expandArabicToEnglish(listingTitle))
 
+        // Accessory keywords only count in the title "head" (before "with ..."/"| ..." bundle extras),
+        // so "Galaxy Z Fold8 512GB with 25W Charger" is still the phone itself.
+        val titleHead = BUNDLE_SPLIT_REGEX.split(titleLower, limit = 2).first().ifBlank { titleLower }
+
         // 1. Always reject hard junk (cases, covers, screen protectors, empty boxes, stickers) unless asked
         val queryLower = rawQuery.lowercase()
         val queryRequestsHardJunk = (ALWAYS_JUNK_KEYWORDS_EN + ALWAYS_JUNK_KEYWORDS_AR).any {
             queryLower.contains(it) || expandedQuery.contains(it)
         }
         if (!queryRequestsHardJunk) {
-            if (containsWordOrPhrase(titleLower, ALWAYS_JUNK_KEYWORDS_EN) ||
-                containsWordOrPhrase(titleLower, ALWAYS_JUNK_KEYWORDS_AR)
+            if (containsWordOrPhrase(titleHead, ALWAYS_JUNK_KEYWORDS_EN) ||
+                containsWordOrPhrase(titleHead, ALWAYS_JUNK_KEYWORDS_AR)
             ) {
                 return false
             }
@@ -267,8 +306,8 @@ object QueryAndFilterEngine {
                 queryLower.contains(it) || expandedQuery.contains(it)
             }
         if (!queryRequestsPeripheral) {
-            if (containsWordOrPhrase(titleLower, PERIPHERAL_ACCESSORY_KEYWORDS_EN) ||
-                containsWordOrPhrase(titleLower, PERIPHERAL_ACCESSORY_KEYWORDS_AR)
+            if (containsWordOrPhrase(titleHead, PERIPHERAL_ACCESSORY_KEYWORDS_EN) ||
+                containsWordOrPhrase(titleHead, PERIPHERAL_ACCESSORY_KEYWORDS_AR)
             ) {
                 return false
             }
@@ -291,10 +330,44 @@ object QueryAndFilterEngine {
         if (queryTokens.isEmpty()) return true
 
         val titleTokens = titleNorm.split(" ").toSet()
+        val queryTokensWithSingles = queryNorm.split(" ").filter { it.isNotBlank() }
+
+        // 4. "<accessory> for <queried model>": the queried model only appears after "for"/"compatible with"
+        val queryMentionsFor = FOR_MODEL_REGEX.containsMatchIn(queryLower) || FOR_MODEL_REGEX.containsMatchIn(expandedQuery)
+        if (!queryMentionsFor && !queryRequestsHardJunk && !queryRequestsPeripheral) {
+            val forMatch = FOR_MODEL_REGEX.find(titleNorm)
+            if (forMatch != null) {
+                val anchors = queryTokens.filter { it.any(Char::isDigit) }
+                    .ifEmpty { queryTokens.filter { it !in BRAND_TOKENS } }
+                    .ifEmpty { queryTokens }
+                val anchorPos = anchors.mapNotNull { anchor ->
+                    Regex("""(?:^|\s)${Regex.escape(anchor)}""").find(titleNorm)?.range?.first
+                        ?: Regex("""(?:^|\s)\p{L}*${Regex.escape(anchor)}""").find(titleNorm)?.range?.first
+                }.minOrNull()
+                if (anchorPos == null || forMatch.range.first < anchorPos) return false
+            }
+        }
+
+        fun matchesAt(token: String): Boolean {
+            if (tokenMatchesTitle(token, titleTokens, titleNorm)) return true
+            // Digits glued to the preceding query word: "fold 8" ↔ "Fold8", "pi 5" ↔ "Pi5"
+            if (token.all(Char::isDigit)) {
+                val idx = queryTokensWithSingles.indexOf(token)
+                val prev = if (idx > 0) queryTokensWithSingles[idx - 1] else null
+                if (prev != null && prev.none(Char::isDigit) && "$prev$token" in titleTokens) return true
+            }
+            // Glued query token vs spaced title: "fold8" ↔ "Fold 8"
+            val glued = Regex("""^(\p{L}+)(\d+)$""").find(token)
+            if (glued != null) {
+                val (letters, digits) = glued.destructured
+                if (titleNorm.contains("$letters $digits")) return true
+            }
+            return false
+        }
 
         if (strictMode) {
             for (token in queryTokens) {
-                if (!tokenMatchesTitle(token, titleTokens, titleNorm)) {
+                if (!matchesAt(token)) {
                     return false
                 }
             }
@@ -307,14 +380,14 @@ object QueryAndFilterEngine {
                 }
             }
             val queryHasPlus = queryTokens.any { it.endsWith("plus") || it == "plus" }
-            if (!queryHasPlus && ("plus" in titleTokens || titleTokens.any { it.endsWith("plus") }) &&
+            if (!queryHasPlus && ("plus" in titleTokens || titleTokens.any { it.endsWith("plus") && it != "oneplus" }) &&
                 queryTokens.any { it.any(Char::isDigit) }
             ) {
                 return false
             }
             return true
         } else {
-            val matchedCount = queryTokens.count { tokenMatchesTitle(it, titleTokens, titleNorm) }
+            val matchedCount = queryTokens.count { matchesAt(it) }
             val rawTokens = rawNorm.split(" ")
                 .filter { it.length >= 2 || it.any(Char::isDigit) }
                 .distinct()
@@ -376,23 +449,82 @@ object QueryAndFilterEngine {
         return ratingOk && ordersOk
     }
 
+    private data class PriceFloorRule(val pattern: Regex, val minSar: Double)
+
+    // Conservative minimum realistic NEW prices (SAR, before shipping). Anything below is almost certainly
+    // an installment/cashback/points/delivery figure read as the price, or an accessory mis-titled as the device.
+    private val PRICE_FLOOR_RULES = listOf(
+        PriceFloorRule(Regex("""\b(?:z\s?)?fold\s?\d|\bgalaxy\s+z\s?fold|\bpixel\s?\d*\s?pro\s?fold|\bpixel\s?fold"""), 2500.0),
+        PriceFloorRule(Regex("""\b(?:z\s?)?flip\s?\d|\bgalaxy\s+z\s?flip|\brazr\b"""), 1200.0),
+        PriceFloorRule(Regex("""\bmacbook\b"""), 2000.0),
+        PriceFloorRule(Regex("""\biphone\s?(?:1[1-9]|[2-9]\d)\b.*\bpro\b"""), 2000.0),
+        PriceFloorRule(Regex("""\biphone\s?(?:1[1-9]|[2-9]\d)\b"""), 1000.0),
+        PriceFloorRule(Regex("""\bgalaxy\s+s\s?\d{2}\b.*\bultra\b|\bs\s?\d{2}\s?ultra\b"""), 2000.0),
+        PriceFloorRule(Regex("""\bgalaxy\s+s\s?\d{2}"""), 1000.0),
+        PriceFloorRule(Regex("""\bpixel\s?\d{1,2}\b"""), 800.0),
+        PriceFloorRule(Regex("""\b(?:ps5|playstation\s?5)\b"""), 1000.0),
+        PriceFloorRule(Regex("""\bxbox\s+series\b"""), 900.0),
+        PriceFloorRule(Regex("""\bsteam\s?deck\b"""), 1200.0),
+        PriceFloorRule(Regex("""\bnintendo\s+switch\b"""), 700.0),
+        PriceFloorRule(Regex("""\bipad\b"""), 700.0),
+        PriceFloorRule(Regex("""\brtx\s?\d{4}\b"""), 700.0),
+        PriceFloorRule(Regex("""\bapple\s+watch\b|\bgalaxy\s+watch\s?\d"""), 400.0),
+        PriceFloorRule(Regex("""\b(?:laptop|notebook)\b"""), 600.0),
+        PriceFloorRule(Regex("""\b(?:smartphone|5g\s+phone|android\s+phone)\b"""), 200.0),
+        PriceFloorRule(Regex("""\braspberry\s+pi\s?[45]\b"""), 120.0)
+    )
+
+    /**
+     * Minimum believable item price in SAR for a listing title (null when no category rule applies).
+     */
+    fun minimumPlausiblePriceSar(title: String): Double? {
+        val norm = expandArabicToEnglish(title).lowercase()
+            .replace(Regex("""[^\p{L}\p{N}\s+]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+        return PRICE_FLOOR_RULES.firstOrNull { it.pattern.containsMatchIn(norm) }?.minSar
+    }
+
+    /**
+     * True when the item price is believable for what the title says it is.
+     */
+    fun isPricePlausible(title: String, itemPriceSar: Double): Boolean {
+        if (itemPriceSar <= 0.0) return false
+        val floor = minimumPlausiblePriceSar(title) ?: return true
+        // Accessories legitimately cost less than the device they name ("Laptop Stand", "Fold 8 Case")
+        val lower = normalizeDigits(title).lowercase()
+        val head = BUNDLE_SPLIT_REGEX.split(lower, limit = 2).first().ifBlank { lower }
+        val accessoryWords = ALWAYS_JUNK_KEYWORDS_EN + ALWAYS_JUNK_KEYWORDS_AR +
+            PERIPHERAL_ACCESSORY_KEYWORDS_EN + PERIPHERAL_ACCESSORY_KEYWORDS_AR
+        if (containsWordOrPhrase(head, accessoryWords)) return true
+        return itemPriceSar >= floor
+    }
+
     fun filterSuspiciousLowPrices(deals: List<DealItem>): List<DealItem> {
         if (deals.size < 2) return deals
         return deals.filter { deal ->
             val otherStorePrices = deals
                 .filter { it.storeId != deal.storeId && it.breakdown.totalLandedSar > 0.0 }
                 .map { it.breakdown.totalLandedSar }
-                .sorted()
-            if (otherStorePrices.isEmpty()) {
-                true
-            } else {
-                val median = if (otherStorePrices.size % 2 == 0) {
-                    (otherStorePrices[otherStorePrices.size / 2 - 1] + otherStorePrices[otherStorePrices.size / 2]) / 2.0
-                } else {
-                    otherStorePrices[otherStorePrices.size / 2]
-                }
-                deal.breakdown.totalLandedSar >= median * 0.55
-            }
+            val allOtherPrices = deals
+                .filter { it.uiKey != deal.uiKey && it.breakdown.totalLandedSar > 0.0 }
+                .map { it.breakdown.totalLandedSar }
+
+            // Cross-store: < 55% of other stores' median is a misread or bait listing
+            val crossStoreOk = otherStorePrices.isEmpty() ||
+                deal.breakdown.totalLandedSar >= median(otherStorePrices) * 0.55
+            // Same search (any store, incl. same store): a wildly lower outlier (e.g. 18 vs 6,999) is a misread price
+            val sameSearchOk = allOtherPrices.size < 2 ||
+                deal.breakdown.totalLandedSar >= median(allOtherPrices) * 0.30
+            crossStoreOk && sameSearchOk
+        }
+    }
+
+    private fun median(values: List<Double>): Double {
+        val sorted = values.sorted()
+        return if (sorted.size % 2 == 0) {
+            (sorted[sorted.size / 2 - 1] + sorted[sorted.size / 2]) / 2.0
+        } else {
+            sorted[sorted.size / 2]
         }
     }
 

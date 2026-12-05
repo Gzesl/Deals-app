@@ -75,7 +75,8 @@ data class StoreScanStatus(
     val matchedCount: Int,
     val rawExtractedCount: Int,
     val usedWebViewFallback: Boolean,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val implausiblePriceCount: Int = 0
 )
 
 /**

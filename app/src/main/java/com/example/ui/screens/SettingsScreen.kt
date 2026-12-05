@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -57,7 +58,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.BuildConfig
 import com.example.R
+import com.example.data.update.AppUpdateInfo
+import com.example.data.update.UpdateCheckResult
+import com.example.data.update.UpdateChecker
+import com.example.worker.UpdateCheckWorker
 import com.example.data.prefs.AppSettings
 import com.example.ui.components.OneUiHeader
 import com.example.ui.components.formatRelativeDateAr
@@ -175,6 +181,11 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
+
+        // Token-free in-app update check (GitHub Releases); background checks run via UpdateCheckWorker
+        item {
+            AppUpdateSection()
         }
 
         // Background Check Settings
@@ -410,6 +421,84 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AppUpdateSection() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+    var available by remember { mutableStateOf<AppUpdateInfo?>(null) }
+
+    SettingsSectionCard(title = "تحديث التطبيق") {
+        Text(
+            text = "الإصدار الحالي: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Button(
+            onClick = {
+                if (checking) return@Button
+                checking = true
+                statusText = "جاري البحث عن تحديث…"
+                scope.launch {
+                    when (val result = UpdateChecker().check()) {
+                        is UpdateCheckResult.Available -> {
+                            available = result.info
+                            statusText = "يتوفر إصدار جديد: ${result.info.versionName}"
+                        }
+                        is UpdateCheckResult.UpToDate -> {
+                            available = null
+                            statusText = "أنت تستخدم أحدث إصدار ✓"
+                        }
+                        is UpdateCheckResult.Failed -> {
+                            available = null
+                            statusText = result.messageAr
+                        }
+                    }
+                    checking = false
+                }
+            },
+            enabled = !checking,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("check_update_button")
+        ) {
+            Icon(Icons.Rounded.SystemUpdate, contentDescription = null)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("البحث عن تحديث")
+        }
+        statusText?.let {
+            Text(text = it, style = MaterialTheme.typography.bodySmall)
+        }
+        available?.let { info ->
+            if (info.notes.isNotBlank()) {
+                Text(text = info.notes, style = MaterialTheme.typography.bodySmall)
+            }
+            OutlinedButton(
+                onClick = {
+                    try {
+                        context.startActivity(UpdateCheckWorker.downloadIntent(info))
+                    } catch (_: Exception) {
+                        statusText = "تعذر فتح رابط التنزيل"
+                    }
+                },
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("download_update_button")
+            ) {
+                Text("تنزيل وتثبيت ${info.versionName}")
+            }
+        }
+        Text(
+            text = "يتم الفحص تلقائياً في الخلفية كل 12 ساعة مع إشعار عند توفر إصدار جديد.",
+            style = MaterialTheme.typography.bodySmall
+        )
     }
 }
 

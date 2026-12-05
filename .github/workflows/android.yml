@@ -5,6 +5,9 @@ on:
     branches: ["**"]
   workflow_dispatch:
 
+permissions:
+  contents: write # publish GitHub Releases that the app's token-free updater reads
+
 concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: true
@@ -31,12 +34,14 @@ jobs:
       # app/build.gradle.kts signs debug builds with ${rootDir}/debug.keystore
       # (storePassword "android", alias "androiddebugkey", keyPassword "android").
       - name: Restore debug keystore
+        id: keystore
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
             echo "Restoring debug.keystore from DEBUG_KEYSTORE_BASE64 secret"
             echo "$DEBUG_KEYSTORE_BASE64" | base64 -d > debug.keystore
+            echo "from_secret=true" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::DEBUG_KEYSTORE_BASE64 is empty; generating a throwaway debug keystore. APKs from this run cannot update installs signed with your keystore."
             keytool -genkeypair -v \
@@ -61,3 +66,28 @@ jobs:
           name: app-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      # On the default branch, each versionCode bump becomes a GitHub Release
+      # (tag v<versionName>-<versionCode>) with the APK attached; the in-app
+      # "البحث عن تحديث" button and background UpdateCheckWorker read it without a token.
+      - name: Publish release for new version
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.keystore.outputs.from_secret == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION_NAME=$(sed -nE 's/^\s*versionName = "([^"]+)".*/\1/p' app/build.gradle.kts | head -1)
+          VERSION_CODE=$(sed -nE 's/^\s*versionCode = ([0-9]+).*/\1/p' app/build.gradle.kts | head -1)
+          TAG="v${VERSION_NAME}-${VERSION_CODE}"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "Release $TAG already exists; bump versionCode to publish a new one."
+            exit 0
+          fi
+          APK=$(ls app/build/outputs/apk/debug/*.apk | head -1)
+          cp "$APK" "DealRadar-${TAG}.apk"
+          gh release create "$TAG" "DealRadar-${TAG}.apk" \
+            --title "رادار العروض ${VERSION_NAME} (${VERSION_CODE})" \
+            --notes "Automated build from ${GITHUB_SHA}." \
+            --target "$GITHUB_SHA"

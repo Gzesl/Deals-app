@@ -31,9 +31,10 @@ class WebViewFetcher(private val context: Context) {
     companion object {
         const val MOBILE_CHROME_UA =
             "Mozilla/5.0 (Linux; Android 15; SM-S936B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
+        const val ACCEPT_LANGUAGE = "en-US,en;q=0.9,ar-SA;q=0.8,ar;q=0.7"
     }
 
-    suspend fun fetchRenderedHtml(url: String, timeoutMs: Long = 12_000L): String? {
+    suspend fun fetchRenderedHtml(url: String, timeoutMs: Long = 16_000L): String? {
         return semaphore.withPermit {
             withTimeoutOrNull(timeoutMs) {
                 loadInOffscreenWebView(url)
@@ -93,15 +94,15 @@ class WebViewFetcher(private val context: Context) {
                         }
                     }
                 }
-                webView.loadUrl(url)
+                webView.loadUrl(url, mapOf("Accept-Language" to ACCEPT_LANGUAGE))
                 cont.invokeOnCancellation {
                     mainHandler.removeCallbacks(safetyRunnable)
                 }
             }
 
             if (!pageLoaded) return@withContext null
-            // Give SPA hydration a moment to populate DOM/JSON-LD
-            delay(1_400L)
+            // Give SPA hydration a moment to populate DOM/JSON-LD (product grids on noon/eXtra/Carrefour render late)
+            delay(2_500L)
 
             suspendCancellableCoroutine<String?> { cont ->
                 webView.evaluateJavascript(

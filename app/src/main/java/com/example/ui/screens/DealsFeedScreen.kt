@@ -558,9 +558,16 @@ private fun StoreStatusBarCard(
                     statuses.forEach { st ->
                         val statusText = when (st.outcome) {
                             StoreScanOutcome.FOUND_MATCHES ->
-                                "تم استخراج ${st.matchedCount} عرض مطابق" + if (st.usedWebViewFallback) " (WebView)" else ""
-                            StoreScanOutcome.ZERO_MATCHES ->
-                                if (st.rawExtractedCount > 0) "استخرج ${st.rawExtractedCount} عنصر لكن لم يطابق الفلتر" else "لا توجد نتائج حالياً"
+                                "تم استخراج ${st.matchedCount} عرض مطابق" +
+                                    (if (st.usedWebViewFallback) " (WebView)" else "") +
+                                    (if (st.implausiblePriceCount > 0) " • استُبعد ${st.implausiblePriceCount} بسعر غير منطقي" else "")
+                            StoreScanOutcome.ZERO_MATCHES -> when {
+                                st.implausiblePriceCount > 0 ->
+                                    "استخرج ${st.rawExtractedCount} عنصر، استُبعد ${st.implausiblePriceCount} بسعر غير منطقي والباقي لا يطابق البحث"
+                                st.rawExtractedCount > 0 ->
+                                    "استخرج ${st.rawExtractedCount} عنصر لكنها إكسسوارات أو موديلات أخرى — جرّب المطابقة المرنة"
+                                else -> "لا توجد نتائج حالياً"
+                            }
                             StoreScanOutcome.FAILED ->
                                 st.errorMessage ?: "تعذر الاتصال"
                         }

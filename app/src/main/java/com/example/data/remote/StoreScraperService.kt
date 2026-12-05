@@ -7,7 +7,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.net.URI
 import java.net.URLEncoder
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
 data class StoreFetchResult(
@@ -15,7 +17,8 @@ data class StoreFetchResult(
     val liveSearchUrl: String,
     val listings: List<RawScrapedListing>,
     val usedWebViewFallback: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val dnsFailure: Boolean = false
 )
 
 /**
@@ -29,6 +32,7 @@ class StoreScraperService(
     companion object {
         fun defaultOkHttpClient(): OkHttpClient {
             return OkHttpClient.Builder()
+                .dns(FallbackDns())
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(12, TimeUnit.SECONDS)
                 .followRedirects(true)
@@ -54,28 +58,65 @@ class StoreScraperService(
     }
 
     suspend fun fetchStoreListings(store: StoreEntity, query: String): StoreFetchResult {
-        val primaryUrl = buildTargetUrl(store, query)
-        val primaryResult = fetchSingleUrl(store, primaryUrl)
-        if (primaryResult.listings.isNotEmpty() || store.fallbackSearchUrlTemplate.isNullOrBlank()) {
-            return primaryResult
+        // Primary template, then the store's alternate domain (e.g. q.sa -> qstore.sa).
+        // On a DNS failure we also try the www./bare variant of the same host before moving on.
+        val queue = ArrayDeque(
+            listOfNotNull(store.searchUrlTemplate, store.fallbackSearchUrlTemplate?.takeIf { it.isNotBlank() })
+                .distinct()
+                .map { buildTargetUrl(store, query, it) }
+        )
+        val tried = mutableSetOf<String>()
+        val unresolvedHosts = mutableListOf<String>()
+        var best: StoreFetchResult? = null
+
+        while (queue.isNotEmpty()) {
+            val url = queue.removeFirst()
+            if (!tried.add(url)) continue
+            val result = fetchSingleUrl(store, url)
+            if (result.listings.isNotEmpty()) return result
+            if (result.dnsFailure) {
+                hostOf(url)?.let { unresolvedHosts += it }
+                toggleWww(url)?.takeIf { it !in tried }?.let { queue.addFirst(it) }
+            }
+            if (best == null || (best.dnsFailure && !result.dnsFailure)) best = result
         }
 
-        // Try secondary domain template (e.g. q.sa -> qstore.sa) if primary yielded no results
-        val fallbackUrl = buildTargetUrl(store, query, store.fallbackSearchUrlTemplate)
-        val fallbackResult = fetchSingleUrl(store, fallbackUrl)
-        return if (fallbackResult.listings.isNotEmpty()) {
-            fallbackResult
-        } else {
-            primaryResult.copy(
-                usedWebViewFallback = primaryResult.usedWebViewFallback || fallbackResult.usedWebViewFallback,
-                errorMessage = primaryResult.errorMessage ?: fallbackResult.errorMessage
+        val result = best ?: return StoreFetchResult(store.id, buildTargetUrl(store, query), emptyList())
+        return if (result.dnsFailure) {
+            result.copy(
+                errorMessage = "تعذر الوصول لنطاق المتجر (${unresolvedHosts.distinct().joinToString("، ")}). " +
+                    "النطاق لا يستجيب حالياً أو محجوب من مزود الإنترنت — جرّب لاحقاً أو عدّل رابط المتجر."
             )
+        } else {
+            result
         }
+    }
+
+    private fun hostOf(url: String): String? = try {
+        URI(url).host
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun toggleWww(url: String): String? {
+        val host = hostOf(url) ?: return null
+        val newHost = if (host.startsWith("www.")) host.removePrefix("www.") else "www.$host"
+        return url.replaceFirst("://$host", "://$newHost")
     }
 
     private suspend fun fetchSingleUrl(store: StoreEntity, targetUrl: String): StoreFetchResult {
         // 1. Direct OkHttp attempt with realistic Mobile Chrome headers
         val httpAttempt = fetchViaOkHttp(targetUrl)
+        if (httpAttempt.dnsFailure) {
+            // WebView would hit the same resolver failure — don't waste 15s on it
+            return StoreFetchResult(
+                storeId = store.id,
+                liveSearchUrl = targetUrl,
+                listings = emptyList(),
+                errorMessage = httpAttempt.error,
+                dnsFailure = true
+            )
+        }
         if (httpAttempt.html != null && !HtmlProductParser.isBotBlocked(httpAttempt.code, httpAttempt.html)) {
             val parsed = HtmlProductParser.parseListings(httpAttempt.html, store, targetUrl)
             if (parsed.isNotEmpty()) {
@@ -98,7 +139,7 @@ class StoreScraperService(
                     liveSearchUrl = targetUrl,
                     listings = parsed,
                     usedWebViewFallback = true,
-                    errorMessage = if (parsed.isEmpty()) "لم يُعثر على منتجات مطابقة في الصفحة" else null
+                    errorMessage = if (parsed.isEmpty()) "لم يُعثر على منتجات في الصفحة" else null
                 )
             }
         }
@@ -135,7 +176,8 @@ class StoreScraperService(
     private data class HttpFetchOutput(
         val code: Int,
         val html: String?,
-        val error: String?
+        val error: String?,
+        val dnsFailure: Boolean = false
     )
 
     private suspend fun fetchViaOkHttp(url: String): HttpFetchOutput = withContext(Dispatchers.IO) {
@@ -144,7 +186,8 @@ class StoreScraperService(
                 .url(url)
                 .header("User-Agent", WebViewFetcher.MOBILE_CHROME_UA)
                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
-                .header("Accept-Language", "ar-SA,ar;q=0.9,en-US;q=0.8,en;q=0.7")
+                // English first: titles are matched against the English-expanded query
+                .header("Accept-Language", WebViewFetcher.ACCEPT_LANGUAGE)
                 .header("Cache-Control", "no-cache")
                 .header("Upgrade-Insecure-Requests", "1")
                 .build()
@@ -153,7 +196,13 @@ class StoreScraperService(
                 HttpFetchOutput(code = response.code, html = body, error = null)
             }
         } catch (e: Throwable) {
-            HttpFetchOutput(code = -1, html = null, error = e.localizedMessage ?: "تعذر الاتصال بالمتجر")
+            val isDns = generateSequence(e) { it.cause }.take(5).any { it is UnknownHostException }
+            HttpFetchOutput(
+                code = -1,
+                html = null,
+                error = if (isDns) "تعذر حل اسم النطاق (DNS)" else (e.localizedMessage ?: "تعذر الاتصال بالمتجر"),
+                dnsFailure = isDns
+            )
         }
     }
 }
