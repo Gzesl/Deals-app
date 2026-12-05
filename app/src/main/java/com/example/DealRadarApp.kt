@@ -21,11 +21,14 @@ class DealRadarApp : Application() {
         repository = DealRepository(this)
         DealCheckWorker.ensureChannel(this)
         UpdateCheckWorker.ensureChannel(this)
-        UpdateCheckWorker.schedulePeriodic(this)
 
         appScope.launch {
-            val settings = SettingsRepository(this@DealRadarApp).getSettingsSync()
-            DealCheckWorker.schedulePeriodic(this@DealRadarApp, settings)
+            // Scheduling must never crash app startup (e.g. WorkManager not initialized in tests)
+            runCatching {
+                val settings = SettingsRepository(this@DealRadarApp).getSettingsSync()
+                DealCheckWorker.schedulePeriodic(this@DealRadarApp, settings)
+            }
+            runCatching { UpdateCheckWorker.schedulePeriodic(this@DealRadarApp) }
         }
     }
 }
