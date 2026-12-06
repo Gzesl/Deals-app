@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.data.prefs.AppSettings
+import com.example.domain.engine.InterestCategory
 import com.example.ui.UpdateUiState
 import com.example.data.prefs.BUNDLE_INTERVAL_OPTIONS_HOURS
 import com.example.ui.components.OneUiHeader
@@ -84,6 +85,9 @@ fun SettingsScreen(
     onUpdateCustomsRate: (Double) -> Unit,
     onBundleIntervalChange: (Int) -> Unit,
     onBundleNotificationsChange: (Boolean) -> Unit,
+    onToggleInterestCategory: (InterestCategory, Boolean) -> Unit,
+    onAddCustomInterest: (String) -> Unit,
+    onRemoveCustomInterest: (String) -> Unit,
     onExportJson: suspend () -> String,
     onImportJson: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -262,6 +266,71 @@ fun SettingsScreen(
                 ) {
                     Text("إشعار عند العثور على بندلات جديدة", modifier = Modifier.weight(1f))
                     Switch(checked = settings.bundleNotifications, onCheckedChange = onBundleNotificationsChange)
+                }
+            }
+        }
+
+        // My interests: what the automatic hunter looks for
+        item {
+            var newInterest by remember { mutableStateOf("") }
+            SettingsSectionCard(title = "اهتماماتي") {
+                Text(
+                    "يركّز الصيد التلقائي على هذه المجالات فقط، ويتجاهل الإكسسوارات الرخيصة مثل أغطية عصا التحكم والبطاريات والملصقات",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    InterestCategory.entries.forEach { cat ->
+                        val on = cat.name in settings.interestCategories
+                        FilterChip(
+                            selected = on,
+                            // The last enabled area cannot be switched off
+                            enabled = !on || settings.interestCategories.size > 1,
+                            onClick = { onToggleInterestCategory(cat, !on) },
+                            label = { Text(cat.labelAr) }
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = newInterest,
+                        onValueChange = { newInterest = it },
+                        label = { Text("أضف اهتماماً: Steam Deck، Pimoroni، RTX 5080…") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = {
+                        if (newInterest.isNotBlank()) {
+                            onAddCustomInterest(newInterest)
+                            newInterest = ""
+                        }
+                    }) {
+                        Icon(Icons.Rounded.Add, contentDescription = "إضافة اهتمام", tint = SamsungBlue)
+                    }
+                }
+                if (settings.customInterests.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        settings.customInterests.sorted().forEach { q ->
+                            InputChip(
+                                selected = false,
+                                onClick = { onRemoveCustomInterest(q) },
+                                label = { Text(q) },
+                                trailingIcon = {
+                                    Icon(Icons.Rounded.Close, contentDescription = "حذف", modifier = Modifier.size(16.dp))
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }

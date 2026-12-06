@@ -13,6 +13,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import com.example.domain.engine.InterestCategory
 import kotlinx.serialization.Serializable
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "deal_radar_settings")
@@ -29,10 +30,15 @@ data class AppSettings(
     val lastBackgroundCheckAt: Long = 0L,
     /** Background bundle hunting interval; 2h balances freshness with battery and store rate limits. */
     val bundleIntervalHours: Int = DEFAULT_BUNDLE_INTERVAL_HOURS,
-    val bundleNotifications: Boolean = true
+    val bundleNotifications: Boolean = true,
+    /** Interest areas the automatic hunter covers (InterestCategory names); all by default. */
+    val interestCategories: Set<String> = DEFAULT_INTEREST_CATEGORIES,
+    /** The user's own discovery queries ("اهتماماتي"), e.g. "Steam Deck OLED" or "Pimoroni". */
+    val customInterests: Set<String> = emptySet()
 )
 
 const val DEFAULT_BUNDLE_INTERVAL_HOURS = 2
+val DEFAULT_INTEREST_CATEGORIES: Set<String> = InterestCategory.entries.map { it.name }.toSet()
 val BUNDLE_INTERVAL_OPTIONS_HOURS = listOf(1, 2, 3, 6)
 
 class SettingsRepository(private val context: Context) {
@@ -47,6 +53,8 @@ class SettingsRepository(private val context: Context) {
         val LAST_BACKGROUND_CHECK_AT = longPreferencesKey("last_background_check_at")
         val BUNDLE_INTERVAL_HOURS = intPreferencesKey("bundle_interval_hours")
         val BUNDLE_NOTIFICATIONS = booleanPreferencesKey("bundle_notifications")
+        val INTEREST_CATEGORIES = stringSetPreferencesKey("interest_categories")
+        val CUSTOM_INTERESTS = stringSetPreferencesKey("custom_interests")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -60,7 +68,9 @@ class SettingsRepository(private val context: Context) {
             customsRatePercent = prefs[Keys.CUSTOMS_RATE_PERCENT] ?: 5.0,
             lastBackgroundCheckAt = prefs[Keys.LAST_BACKGROUND_CHECK_AT] ?: 0L,
             bundleIntervalHours = prefs[Keys.BUNDLE_INTERVAL_HOURS] ?: DEFAULT_BUNDLE_INTERVAL_HOURS,
-            bundleNotifications = prefs[Keys.BUNDLE_NOTIFICATIONS] ?: true
+            bundleNotifications = prefs[Keys.BUNDLE_NOTIFICATIONS] ?: true,
+            interestCategories = prefs[Keys.INTEREST_CATEGORIES] ?: DEFAULT_INTEREST_CATEGORIES,
+            customInterests = prefs[Keys.CUSTOM_INTERESTS] ?: emptySet()
         )
     }
 
@@ -115,6 +125,32 @@ class SettingsRepository(private val context: Context) {
         context.settingsDataStore.edit { it[Keys.BUNDLE_NOTIFICATIONS] = enabled }
     }
 
+    suspend fun setInterestCategoryEnabled(name: String, enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[Keys.INTEREST_CATEGORIES] ?: DEFAULT_INTEREST_CATEGORIES
+            val next = if (enabled) current + name else current - name
+            // At least one area must stay on, otherwise the hunter would have nothing to look for
+            if (next.isNotEmpty()) prefs[Keys.INTEREST_CATEGORIES] = next
+        }
+    }
+
+    suspend fun addCustomInterest(query: String) {
+        val cleaned = query.trim().replace(Regex("""\s+"""), " ").take(60)
+        if (cleaned.length < 2) return
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_INTERESTS] ?: emptySet()
+            if (current.none { it.equals(cleaned, ignoreCase = true) } && current.size < 20) {
+                prefs[Keys.CUSTOM_INTERESTS] = current + cleaned
+            }
+        }
+    }
+
+    suspend fun removeCustomInterest(query: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.CUSTOM_INTERESTS] = (prefs[Keys.CUSTOM_INTERESTS] ?: emptySet()) - query
+        }
+    }
+
     suspend fun updateLastBackgroundCheck(timestampMs: Long) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.LAST_BACKGROUND_CHECK_AT] = timestampMs
@@ -132,6 +168,8 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.CUSTOMS_RATE_PERCENT] = settings.customsRatePercent
             prefs[Keys.BUNDLE_INTERVAL_HOURS] = settings.bundleIntervalHours
             prefs[Keys.BUNDLE_NOTIFICATIONS] = settings.bundleNotifications
+            prefs[Keys.INTEREST_CATEGORIES] = settings.interestCategories.ifEmpty { DEFAULT_INTEREST_CATEGORIES }
+            prefs[Keys.CUSTOM_INTERESTS] = settings.customInterests
         }
     }
 }

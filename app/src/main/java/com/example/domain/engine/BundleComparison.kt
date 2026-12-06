@@ -109,6 +109,7 @@ object ComponentPricePicker {
     )
     private val USED = Regex("""\b(?:used|refurbished|renewed|open\s+box|for\s+parts|broken)\b|مستعمل|مجدد""", IC)
     private val RAM_WORDS = Regex("""\b(?:ram|memory|ddr[345]|dimm|udimm)\b|رام|ذاكرة""", IC)
+    private val MULTI_STICK = Regex("""\b[2-8]\s?[x×]\s?\d{1,2}\s?GB\b|\bkit\s+of\s+[2-8]\b""", IC)
     private val LAPTOP_RAM = Regex("""\bso-?dimm\b""", IC)
     private val STORAGE_WORDS = Regex("""\b(?:ssd|nvme|m\.2|hdd|hard\s+drive|solid\s+state)\b""", IC)
     private val EXTERNAL = Regex("""\b(?:external|portable|usb\s+flash|enclosure)\b""", IC)
@@ -150,7 +151,8 @@ object ComponentPricePicker {
         }
         return when (component.role) {
             ComponentRole.CPU, ComponentRole.GPU, ComponentRole.MOTHERBOARD -> !WHOLE_SYSTEM.containsMatchIn(t)
-            ComponentRole.RAM -> RAM_WORDS.containsMatchIn(t) && !WHOLE_SYSTEM.containsMatchIn(t) && !LAPTOP_RAM.containsMatchIn(t)
+            ComponentRole.RAM -> RAM_WORDS.containsMatchIn(t) && !WHOLE_SYSTEM.containsMatchIn(t) && !LAPTOP_RAM.containsMatchIn(t) &&
+                !MULTI_STICK.containsMatchIn(t)
             ComponentRole.STORAGE -> STORAGE_WORDS.containsMatchIn(t) && !WHOLE_SYSTEM.containsMatchIn(t) && !EXTERNAL.containsMatchIn(t)
             ComponentRole.PSU -> PSU_WORDS.containsMatchIn(t) && !WHOLE_SYSTEM.containsMatchIn(t)
             ComponentRole.BOARD -> !WHOLE_SYSTEM.containsMatchIn(t) && !BOARD_ACCESSORY.containsMatchIn(BundleHunterText.head(t))

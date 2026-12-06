@@ -373,6 +373,7 @@ fun DealRadarRoot(viewModel: DealRadarViewModel = viewModel()) {
                                 onRefreshFeed = { viewModel.refreshBundleFeed(manual = true) },
                                 onSelectOrigin = viewModel::selectBundleOrigin,
                                 onSelectKind = viewModel::selectBundleKind,
+                                onSelectCategory = viewModel::selectBundleCategory,
                                 onSelectInterval = viewModel::setBundleInterval,
                                 onOpenBundle = { viewModel.openDealDetails(it.deal, it) },
                                 onToggleSave = viewModel::toggleSaveDeal
@@ -422,6 +423,9 @@ fun DealRadarRoot(viewModel: DealRadarViewModel = viewModel()) {
                                 onUpdateCustomsRate = viewModel::updateCustomsRate,
                                 onBundleIntervalChange = viewModel::setBundleInterval,
                                 onBundleNotificationsChange = viewModel::setBundleNotifications,
+                                onToggleInterestCategory = viewModel::setInterestCategoryEnabled,
+                                onAddCustomInterest = viewModel::addCustomInterest,
+                                onRemoveCustomInterest = viewModel::removeCustomInterest,
                                 onExportJson = viewModel::exportBackupJson,
                                 onImportJson = viewModel::importBackupJson
                             )

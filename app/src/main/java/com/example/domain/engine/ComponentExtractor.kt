@@ -83,6 +83,23 @@ object ComponentExtractor {
             .take(10)
     }
 
+    private val RAM_KIT = Regex("""\b(\d{2,3})\s?GB\s*\(?\s*([2-4])\s?[x×]\s?(\d{1,2})\s?GB\s*\)?""", IC)
+    private val RAM_KIT_SHORT = Regex("""\b([2-4])\s?[x×]\s?(\d{1,2})\s?GB\b""", IC)
+
+    /** A multi-stick memory kit ("32GB (2x16GB) DDR5-6000"), priced against buying the same sticks singly. */
+    fun ramKit(text: String): BundleComponent? {
+        val ddr = DDR_ANY.find(text)?.groupValues?.get(1) ?: return null
+        if (isPc(text)) return null
+        val (count, size) = RAM_KIT.find(text)?.let { it.groupValues[2] to it.groupValues[3] }
+            ?: RAM_KIT_SHORT.find(text)?.let { it.groupValues[1] to it.groupValues[2] }
+            ?: return null
+        val speed = Regex("""DDR$ddr[\s-]?(\d{4})|(\d{4})\s?MHz""", IC).find(text)?.let { m ->
+            m.groupValues[1].ifBlank { m.groupValues[2] }
+        }.orEmpty()
+        val name = "${size}GB DDR$ddr" + if (speed.isNotBlank()) " $speed" else ""
+        return priced(ComponentRole.RAM, name, "${size}GB DDR$ddr ${speed.ifBlank { "" }} desktop RAM".replace(Regex("""\s+"""), " "), count.toInt())
+    }
+
     fun isConsole(text: String): Boolean = CONSOLE.containsMatchIn(text)
 
     fun isPc(text: String): Boolean {

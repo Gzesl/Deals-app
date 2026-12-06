@@ -1,6 +1,11 @@
 package com.example.data.bundles
 
 import com.example.domain.engine.BundleComparison
+import com.example.domain.engine.BundleNoiseFilter
+import com.example.domain.engine.DiscoverySeed
+import com.example.domain.engine.InterestCategory
+import com.example.domain.engine.InterestSeeds
+import com.example.domain.engine.ListingDedup
 import com.example.domain.model.BundleDeal
 import com.example.domain.model.ComparisonStatus
 import kotlinx.serialization.Serializable
@@ -14,13 +19,16 @@ data class DiscoveredBundle(
     val lastSeenAt: Long
 ) {
     val key: String get() = BundleFeedMerger.keyOf(bundle)
+
+    /** Interest area for the category chips (from the title, else from the discovery query). */
+    val category: InterestCategory? get() = InterestCategory.classify(bundle.deal.title, seedQuery)
 }
 
 @Serializable
 data class BundleFeedSnapshot(
     val bundles: List<DiscoveredBundle> = emptyList(),
     val lastRefreshAt: Long = 0L,
-    /** Rotating position in [BundleDiscovery.SEED_QUERIES] so every run covers new ground. */
+    /** Rotating position in the interest seed list so every run covers new ground. */
     val nextSeedIndex: Int = 0
 )
 
@@ -77,12 +85,34 @@ object BundleFeedMerger {
                 byKey[key] = existing.copy(bundle = merged, seedQuery = seedQuery, lastSeenAt = nowMs)
             }
         }
-        val kept = byKey.values
-            .filter { nowMs - it.lastSeenAt <= MAX_AGE_MS }
+        val kept = dedupe(
+            byKey.values.filter { nowMs - it.lastSeenAt <= MAX_AGE_MS && !BundleNoiseFilter.isFiller(it.bundle.deal.title) }
+        )
             .sortedWith(feedOrder)
             .take(MAX_ITEMS)
-        return MergeResult(current.copy(bundles = kept), newHighValue)
+        val keptKeys = kept.map { it.key }.toSet()
+        return MergeResult(current.copy(bundles = kept), newHighValue.filter { it.key in keptKeys })
     }
+
+    /** Same product in several storefronts or stores → keep only the best landed cost. */
+    fun dedupe(items: List<DiscoveredBundle>): List<DiscoveredBundle> {
+        val groups = items.groupBy { productKeyOf(it.bundle) }
+        return groups.values.map { group ->
+            val cheapest = group.minBy { it.bundle.deal.breakdown.totalLandedSar }
+            val priced = group.firstOrNull { it.bundle.comparison != ComparisonStatus.NOT_CHECKED && it !== cheapest }
+            val merged = if (cheapest.bundle.comparison == ComparisonStatus.NOT_CHECKED && priced != null &&
+                priced.bundle.components.size == cheapest.bundle.components.size
+            ) {
+                // Identical parts were already priced from another storefront's copy: reuse them
+                cheapest.copy(bundle = BundleComparison.apply(cheapest.bundle, priced.bundle.components, priced.bundle.checkedAt))
+            } else {
+                cheapest
+            }
+            merged.copy(firstSeenAt = group.minOf { it.firstSeenAt }, lastSeenAt = group.maxOf { it.lastSeenAt })
+        }
+    }
+
+    fun productKeyOf(bundle: BundleDeal): String = ListingDedup.productKey(bundle.deal.title) + "#" + bundle.packCount
 
     /** Replaces bundles whose parts were just priced; reports those that just became high-value. */
     fun applyPriced(current: BundleFeedSnapshot, priced: List<BundleDeal>): MergeResult {
@@ -112,28 +142,11 @@ object BundleFeedMerger {
     }
 }
 
-/** Curated discovery queries covering maker kits, PC hardware, consoles and multi-packs. */
+/** Rotation over the curated interest queries plus the user's own interests. */
 object BundleDiscovery {
-    val SEED_QUERIES = listOf(
-        "Raspberry Pi 5",
-        "PS5",
-        "gaming pc RTX",
-        "Arduino",
-        "Nintendo Switch 2",
-        "Raspberry Pi 4",
-        "Xbox Series X",
-        "ESP32",
-        "Raspberry Pi Pico",
-        "PC build Ryzen",
-        "Meta Quest 3",
-        "SSD NVMe"
-    )
-
-    /** Next [count] seeds starting at [index], wrapping around; returns the seeds and the following index. */
-    fun nextSeeds(index: Int, count: Int): Pair<List<String>, Int> {
-        val size = SEED_QUERIES.size
-        val start = ((index % size) + size) % size
-        val seeds = (0 until count.coerceIn(1, size)).map { SEED_QUERIES[(start + it) % size] }
-        return seeds to (start + seeds.size) % size
-    }
+    fun seeds(enabledCategoryNames: Set<String>, customInterests: List<String>): List<DiscoverySeed> =
+        InterestSeeds.build(
+            enabledCategoryNames.mapNotNull { InterestCategory.fromName(it) }.toSet(),
+            customInterests
+        )
 }

@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.bundles.BundleFeedSnapshot
 import com.example.data.bundles.DiscoveredBundle
 import com.example.data.prefs.BUNDLE_INTERVAL_OPTIONS_HOURS
+import com.example.domain.engine.InterestCategory
 import com.example.domain.model.BundleDeal
 import com.example.domain.model.ComparisonStatus
 import com.example.domain.model.BundleKind
@@ -95,6 +96,7 @@ fun BundlesScreen(
     onRefreshFeed: () -> Unit,
     onSelectOrigin: (StoreOriginFilter) -> Unit,
     onSelectKind: (BundleKind?) -> Unit,
+    onSelectCategory: (InterestCategory?) -> Unit,
     onSelectInterval: (Int) -> Unit,
     onOpenBundle: (BundleDeal) -> Unit,
     onToggleSave: (DealItem) -> Unit,
@@ -131,6 +133,22 @@ fun BundlesScreen(
                     }
                     Spacer(Modifier.width(6.dp))
                     Text("تحديث الآن", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                }
+            }
+        }
+
+        // ---- interest chips: الكل، بي سي وقطع، كونسول، Raspberry Pi / Cyberdeck، شاشات وطرفيات، 3D Printer ----
+        item(key = "categories") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AppFilterChip("الكل", state.categoryFilter == null, { onSelectCategory(null) })
+                InterestCategory.entries.forEach { cat ->
+                    AppFilterChip(cat.labelAr, state.categoryFilter == cat, { onSelectCategory(cat) })
                 }
             }
         }

@@ -15,6 +15,9 @@ import com.example.data.update.UpdateCheckResult
 import com.example.data.update.UpdateChecker
 import com.example.domain.engine.BundleComparison
 import com.example.domain.engine.BundleHunter
+import com.example.domain.engine.BundleNoiseFilter
+import com.example.domain.engine.InterestCategory
+import com.example.domain.engine.ListingDedup
 import com.example.domain.engine.QueryAndFilterEngine
 import com.example.domain.model.BundleDeal
 import com.example.domain.model.DealBadgeType
@@ -105,6 +108,8 @@ data class BundlesState(
     val bundles: List<BundleDeal> = emptyList(),
     val originFilter: StoreOriginFilter = StoreOriginFilter.ALL,
     val kindFilter: BundleKind? = null,
+    /** Interest chip at the top of the Bundles tab; null = الكل. */
+    val categoryFilter: InterestCategory? = null,
     val statusMessage: String? = null,
     /** Live label while the discovery feed refreshes, e.g. "Raspberry Pi 5 (1/4)". */
     val feedProgressLabel: String? = null
@@ -155,7 +160,12 @@ class DealRadarViewModel(application: Application) : AndroidViewModel(applicatio
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
     val filteredDeals: StateFlow<List<DealItem>> = combine(_dealsFeedState, savedIds) { state, saved ->
-        state.rawDeals
+        // The same product in Amazon.sa and Amazon.ae is shown once, at the better landed cost
+        ListingDedup.bestPerProduct(
+            state.rawDeals,
+            key = { ListingDedup.retailerOf(it.storeId) + "|" + ListingDedup.productKey(it.title) },
+            price = { it.breakdown.totalLandedSar }
+        )
             .map { it.copy(isSaved = it.id in saved) }
             .filter { deal ->
                 val categoryOk = state.selectedCategory == DealCategory.ALL || deal.category == state.selectedCategory
@@ -186,7 +196,14 @@ class DealRadarViewModel(application: Application) : AndroidViewModel(applicatio
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val filteredBundles: StateFlow<List<BundleDeal>> = combine(_bundlesState, savedIds) { state, saved ->
-        state.bundles
+        ListingDedup.bestPerProduct(
+            state.bundles,
+            key = { ListingDedup.productKey(it.deal.title) + "#" + it.packCount },
+            price = { it.deal.breakdown.totalLandedSar }
+        )
+            // Filler accessories only show when the search itself asked for them
+            .filter { BundleNoiseFilter.isMeaningful(it.deal.title, Double.MAX_VALUE, null, explicitQuery = state.lastQuery) }
+            .filter { state.categoryFilter == null || InterestCategory.classify(it.deal.title, state.lastQuery) == state.categoryFilter }
             .filter {
                 when (state.originFilter) {
                     StoreOriginFilter.ALL -> true
@@ -209,7 +226,7 @@ class DealRadarViewModel(application: Application) : AndroidViewModel(applicatio
     val isHuntingBundles: StateFlow<Boolean> = bundleStore.isHunting
 
     /** Discovered bundles filtered by origin, kind and the search box (instant, as you type). */
-    val feedBundles: StateFlow<List<DiscoveredBundle>> = combine(bundleStore.feed, _bundlesState, savedIds) { feed, state, saved ->
+    val feedBundles: StateFlow<List<DiscoveredBundle>> = combine(bundleStore.feed, _bundlesState, savedIds, settings) { feed, state, saved, prefs ->
         val terms = QueryAndFilterEngine.expandArabicToEnglish(state.queryInput.trim()).lowercase()
             .split(' ').filter { it.isNotBlank() }
         feed.bundles
@@ -220,7 +237,11 @@ class DealRadarViewModel(application: Application) : AndroidViewModel(applicatio
                     StoreOriginFilter.DOMESTIC -> deal.isDomestic
                     StoreOriginFilter.INTERNATIONAL -> !deal.isDomestic
                 }
-                val kindOk = state.kindFilter == null || d.bundle.kind == state.kindFilter
+                val category = d.category
+                val kindOk = (state.kindFilter == null || d.bundle.kind == state.kindFilter) &&
+                    (state.categoryFilter == null || category == state.categoryFilter) &&
+                    // Areas switched off in "اهتماماتي" disappear from the feed right away
+                    (category == null || category.name in prefs.interestCategories)
                 val haystack by lazy {
                     QueryAndFilterEngine.expandArabicToEnglish("${deal.title} ${d.seedQuery} ${deal.storeNameAr}").lowercase()
                 }
@@ -264,6 +285,23 @@ class DealRadarViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun selectBundleKind(kind: BundleKind?) = _bundlesState.update { it.copy(kindFilter = kind) }
+
+    fun selectBundleCategory(category: InterestCategory?) = _bundlesState.update { it.copy(categoryFilter = category) }
+
+    fun setInterestCategoryEnabled(category: InterestCategory, enabled: Boolean) {
+        viewModelScope.launch { repository.settingsRepository.setInterestCategoryEnabled(category.name, enabled) }
+    }
+
+    fun addCustomInterest(query: String) {
+        viewModelScope.launch {
+            repository.settingsRepository.addCustomInterest(query)
+            _uiBannerMessage.value = "أُضيف «${query.trim()}» إلى اهتماماتي — يدخل في الصيد التلقائي القادم"
+        }
+    }
+
+    fun removeCustomInterest(query: String) {
+        viewModelScope.launch { repository.settingsRepository.removeCustomInterest(query) }
+    }
 
     fun clearBundleSearch() {
         bundleJob?.cancel()

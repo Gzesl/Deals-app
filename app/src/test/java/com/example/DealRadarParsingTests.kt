@@ -10,6 +10,10 @@ import com.example.data.bundles.BundleFeedSnapshot
 import com.example.data.bundles.DiscoveredBundle
 import com.example.domain.engine.BundleComparison
 import com.example.domain.engine.BundleHunter
+import com.example.domain.engine.BundleNoiseFilter
+import com.example.domain.engine.InterestCategory
+import com.example.domain.engine.InterestSeeds
+import com.example.domain.engine.ListingDedup
 import com.example.domain.engine.ComponentPricePicker
 import com.example.domain.engine.ProductSummary
 import com.example.domain.model.BundleComponent
@@ -418,14 +422,83 @@ class DealRadarParsingTests {
     }
 
     @Test
-    fun `discovery seeds rotate and wrap around`() {
-        val size = BundleDiscovery.SEED_QUERIES.size
-        val (first, next) = BundleDiscovery.nextSeeds(0, 3)
-        assertEquals(BundleDiscovery.SEED_QUERIES.take(3), first)
+    fun `interest seeds interleave enabled areas, include my interests and wrap around`() {
+        val all = BundleDiscovery.seeds(InterestCategory.entries.map { it.name }.toSet(), listOf("Steam Deck OLED"))
+        assertEquals(InterestCategory.entries.toSet(), all.take(6).mapNotNull { it.category }.toSet())
+        assertTrue(all.any { it.query == "Steam Deck OLED" })
+
+        val onlyPrinters = BundleDiscovery.seeds(setOf(InterestCategory.PRINTERS_3D.name), emptyList())
+        assertTrue(onlyPrinters.all { it.category == InterestCategory.PRINTERS_3D })
+
+        val (first, next) = InterestSeeds.next(all, 0, 3)
+        assertEquals(all.take(3), first)
         assertEquals(3, next)
-        val (wrapped, after) = BundleDiscovery.nextSeeds(size - 1, 2)
-        assertEquals(listOf(BundleDiscovery.SEED_QUERIES.last(), BundleDiscovery.SEED_QUERIES.first()), wrapped)
+        val (wrapped, after) = InterestSeeds.next(all, all.size - 1, 2)
+        assertEquals(listOf(all.last(), all.first()), wrapped)
         assertEquals(1, after)
+    }
+
+    @Test
+    fun `titles are classified into interest areas`() {
+        assertEquals(InterestCategory.PC_HARDWARE, InterestCategory.classify("AMD Ryzen 7 7800X3D + MSI B650 Tomahawk bundle"))
+        assertEquals(InterestCategory.CONSOLES, InterestCategory.classify("PlayStation 5 Slim Console with 2 DualSense"))
+        assertEquals(InterestCategory.MAKER, InterestCategory.classify("Raspberry Pi 5 8GB with 7 inch touch display kit"))
+        assertEquals(InterestCategory.MONITORS_PERIPHERALS, InterestCategory.classify("LG UltraGear 27 inch QHD 180Hz gaming monitor"))
+        assertEquals(InterestCategory.PRINTERS_3D, InterestCategory.classify("Bambu Lab P1S Combo with AMS"))
+        assertNull(InterestCategory.classify("Kitchen blender 600W"))
+    }
+
+    @Test
+    fun `noise filter drops filler accessories unless explicitly searched`() {
+        assertTrue(BundleNoiseFilter.isFiller("Thumb Grips for PS5 Controller, 8 Pack"))
+        assertTrue(BundleNoiseFilter.isFiller("Duracell AA Batteries, 12 Pack"))
+        assertTrue(BundleNoiseFilter.isFiller("USB C Cable 3 Pack 2m"))
+        assertTrue(BundleNoiseFilter.isFiller("Silicone Case for iPhone 17"))
+        assertFalse(BundleNoiseFilter.isFiller("Anker USB C Cable 240W"))
+        assertFalse(BundleNoiseFilter.isFiller("PS5 Slim Console with Controller and Thumb Grips"))
+        assertFalse(BundleNoiseFilter.isMeaningful("Thumb Grips for PS5 Controller, 8 Pack", 39.0, InterestCategory.CONSOLES))
+        assertTrue(BundleNoiseFilter.isMeaningful("Thumb Grips for PS5 Controller, 8 Pack", 39.0, InterestCategory.CONSOLES, explicitQuery = "thumb grips"))
+        assertFalse(BundleNoiseFilter.isMeaningful("Raspberry Pi Pico 2 pack", 30.0, InterestCategory.MAKER))
+        assertTrue(BundleNoiseFilter.isMeaningful("Raspberry Pi 5 8GB Starter Kit", 450.0, InterestCategory.MAKER))
+    }
+
+    @Test
+    fun `same product across regional storefronts is shown once at the best landed cost`() {
+        assertEquals(
+            ListingDedup.productKey("Duracell AA 4-Pack Batteries - KSA Version"),
+            ListingDedup.productKey("Duracell Batteries AA, 4 Pack")
+        )
+        val sa = deal("Bambu Lab A1 Mini Combo", 1499.0).copy(storeId = "amazon_sa", uiKey = "sa")
+        val ae = deal("Bambu Lab A1 Mini Combo", 1420.0).copy(storeId = "amazon_ae", uiKey = "ae")
+        val other = deal("Bambu Lab P1S Combo", 3200.0).copy(storeId = "amazon_sa", uiKey = "p1s")
+        val kept = ListingDedup.bestPerProduct(
+            listOf(sa, ae, other),
+            key = { ListingDedup.retailerOf(it.storeId) + "|" + ListingDedup.productKey(it.title) },
+            price = { it.breakdown.totalLandedSar }
+        )
+        assertEquals(listOf("ae", "p1s"), kept.map { it.uiKey })
+
+        val now = 5_000_000L
+        fun kit(store: String, price: Double) = BundleDeal(
+            deal = deal("Raspberry Pi 5 Starter Kit 8GB", price).copy(storeId = store, url = "https://$store/kit", uiKey = store),
+            kind = BundleKind.STARTER_KIT,
+            components = emptyList()
+        )
+        val merged = BundleFeedMerger.merge(BundleFeedSnapshot(), listOf(kit("amazon_sa", 520.0), kit("amazon_ae", 480.0)), "Raspberry Pi 5", now)
+        assertEquals(1, merged.snapshot.bundles.size)
+        assertEquals(480.0, merged.snapshot.bundles.single().bundle.deal.breakdown.totalLandedSar, 0.01)
+    }
+
+    @Test
+    fun `ddr5 kits are compared with buying the same sticks singly`() {
+        val d = BundleHunter.detect("Corsair Vengeance 32GB (2x16GB) DDR5 6000MHz Desktop Memory Kit", "DDR5")!!
+        assertEquals(BundleKind.MULTI_PACK, d.kind)
+        val stick = d.components.single()
+        assertEquals(ComponentRole.RAM, stick.role)
+        assertEquals(2, stick.quantity)
+        assertEquals("16GB DDR5 6000", stick.partName)
+        // A kit listing can never be used as the single-stick price
+        assertNull(ComponentPricePicker.pick(stick, listOf(deal("Kingston Fury 32GB (2x16GB) DDR5 6000 RAM", 520.0)), 600.0))
     }
 
     private fun deal(title: String, priceSar: Double) = DealItem(

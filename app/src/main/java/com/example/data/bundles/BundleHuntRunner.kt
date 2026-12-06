@@ -2,6 +2,10 @@ package com.example.data.bundles
 
 import com.example.data.repository.DealRepository
 import com.example.domain.engine.BundleHunter
+import com.example.domain.engine.BundleNoiseFilter
+import com.example.domain.engine.DiscoverySeed
+import com.example.domain.engine.InterestCategory
+import com.example.domain.engine.InterestSeeds
 import com.example.domain.model.ComparisonStatus
 import com.example.domain.model.DealItem
 import com.example.domain.model.SearchEvent
@@ -27,12 +31,24 @@ class BundleHuntRunner(
             return Outcome(ran = false, seeds = emptyList(), newHighValue = emptyList(), totalInFeed = store.feed.value.bundles.size)
         }
         try {
-            val (seeds, nextIndex) = BundleDiscovery.nextSeeds(store.feed.value.nextSeedIndex, seedCount)
+            val settings = repository.settingsRepository.getSettingsSync()
+            val enabled = settings.interestCategories.mapNotNull { InterestCategory.fromName(it) }.toSet()
+                .ifEmpty { InterestCategory.entries.toSet() }
+            val allSeeds = BundleDiscovery.seeds(enabled.map { it.name }.toSet(), settings.customInterests.sorted())
+            val (picked, nextIndex) = InterestSeeds.next(allSeeds, store.feed.value.nextSeedIndex, seedCount)
             store.update { it.copy(nextSeedIndex = nextIndex) }
+            val seeds = picked.map { it.query }
             val newHighValue = mutableListOf<DiscoveredBundle>()
-            seeds.forEachIndexed { i, seed ->
-                onSeedStarted(i, seeds.size, seed)
-                val bundles = BundleHunter.rank(seed, collectDeals(seed))
+            picked.forEachIndexed { i, discovery ->
+                val seed = discovery.query
+                onSeedStarted(i, picked.size, seed)
+                val isCustom = discovery.query in settings.customInterests
+                val bundles = BundleHunter.rank(seed, collectDeals(discovery)).filter { b ->
+                    val category = InterestCategory.classify(b.deal.title, seed)
+                    // Only meaningful tech in the user's interest areas; their own interests always count
+                    BundleNoiseFilter.isMeaningful(b.deal.title, b.deal.breakdown.totalLandedSar, category) &&
+                        (isCustom || category == null || category in enabled)
+                }
                 var result: MergeResult? = null
                 store.update { current ->
                     BundleFeedMerger.merge(current, bundles, seed, System.currentTimeMillis()).also { result = it }.snapshot
@@ -61,12 +77,13 @@ class BundleHuntRunner(
         }
     }
 
-    private suspend fun collectDeals(seed: String): List<DealItem> {
+    private suspend fun collectDeals(discovery: DiscoverySeed): List<DealItem> {
+        val seed = discovery.query
         val collected = mutableListOf<DealItem>()
         merge(
             repository.searchFlow(rawQuery = seed, strictMode = true, allowAccessories = true),
             repository.searchFlow(
-                rawQuery = BundleHunter.bundleSearchQuery(seed),
+                rawQuery = discovery.fetchQuery,
                 strictMode = false,
                 allowAccessories = true,
                 matchQuery = seed

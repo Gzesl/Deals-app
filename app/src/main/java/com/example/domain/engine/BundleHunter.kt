@@ -39,6 +39,9 @@ object BundleHunter {
         val text = " $expanded "
         val queryText = " " + QueryAndFilterEngine.expandArabicToEnglish(query) + " "
         val pack = SpecExtractor.packCount(title) ?: 1
+        ComponentExtractor.ramKit(expanded)?.let { stick ->
+            return Detection(BundleKind.MULTI_PACK, listOf(stick), stick.quantity)
+        }
         val kind = when {
             PREBUILT_REGEX.containsMatchIn(text) || ComponentExtractor.isPc(text) &&
                 ComponentExtractor.extract(expanded, BundleKind.PREBUILT, 1).size >= 3 -> BundleKind.PREBUILT
