@@ -1,7 +1,15 @@
 package com.example
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Bundle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -16,10 +24,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.LocalOffer
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Storefront
@@ -40,6 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -54,7 +65,11 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ui.DealRadarViewModel
-import com.example.ui.screens.DealsFeedScreen
+import com.example.ui.screens.BundlesScreen
+import com.example.ui.screens.DealDetailsSheet
+import com.example.ui.screens.DealsScreen
+import com.example.ui.screens.UpdateDialog
+import com.example.worker.UpdateCheckWorker
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StoresScreen
 import com.example.ui.screens.WatchesAndSavedScreen
@@ -67,6 +82,9 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 object DealsRoute
+
+@Serializable
+object BundlesRoute
 
 @Serializable
 object WatchesRoute
@@ -86,22 +104,40 @@ data class BottomTabItem<T : Any>(
 )
 
 class MainActivity : ComponentActivity() {
+    private val viewModel: DealRadarViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) handleUpdateIntent(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.BLACK)
         )
         setContent {
             DealRadarTheme {
-                DealRadarRoot()
+                DealRadarRoot(viewModel)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleUpdateIntent(intent)
+    }
+
+    /** The "يتوفر تحديث جديد للتطبيق" notification opens the app straight into the update dialog. */
+    private fun handleUpdateIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(UpdateCheckWorker.EXTRA_OPEN_UPDATE, false) == true) {
+            intent.removeExtra(UpdateCheckWorker.EXTRA_OPEN_UPDATE)
+            viewModel.openUpdateDialogFromNotification()
         }
     }
 }
 
 @Composable
 fun DealRadarRoot(viewModel: DealRadarViewModel = viewModel()) {
+    val context = LocalContext.current
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -114,9 +150,30 @@ fun DealRadarRoot(viewModel: DealRadarViewModel = viewModel()) {
     val selectedWatchHistory by viewModel.selectedWatchHistory.collectAsStateWithLifecycle()
     val testingStoreIds by viewModel.testingStoreIds.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
-    val hasGeminiKey by viewModel.hasGeminiKey.collectAsStateWithLifecycle()
-    val maskedGeminiKey by viewModel.maskedGeminiKey.collectAsStateWithLifecycle()
     val bannerMessage by viewModel.uiBannerMessage.collectAsStateWithLifecycle()
+    val bundlesState by viewModel.bundlesState.collectAsStateWithLifecycle()
+    val filteredBundles by viewModel.filteredBundles.collectAsStateWithLifecycle()
+    val selectedDeal by viewModel.selectedDeal.collectAsStateWithLifecycle()
+    val selectedBundle by viewModel.selectedBundle.collectAsStateWithLifecycle()
+    val selectedDealHistory by viewModel.selectedDealHistory.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
+
+    // Ask once for notification permission (Android 13+); a denial is respected and never crashes.
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* result is read again wherever notifications are posted */ }
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val prefs = context.getSharedPreferences("ui_prefs", android.content.Context.MODE_PRIVATE)
+            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!granted && !prefs.getBoolean("asked_notifications", false)) {
+                prefs.edit().putBoolean("asked_notifications", true).apply()
+                runCatching { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+            }
+        }
+    }
 
     LaunchedEffect(bannerMessage) {
         bannerMessage?.let { msg ->
@@ -133,6 +190,13 @@ fun DealRadarRoot(viewModel: DealRadarViewModel = viewModel()) {
                 selectedIcon = Icons.Rounded.LocalOffer,
                 unselectedIcon = Icons.Outlined.LocalOffer,
                 testTag = "nav_tab_deals"
+            ),
+            BottomTabItem(
+                route = BundlesRoute,
+                labelRes = R.string.nav_bundles,
+                selectedIcon = Icons.Rounded.Inventory2,
+                unselectedIcon = Icons.Outlined.Inventory2,
+                testTag = "nav_tab_bundles"
             ),
             BottomTabItem(
                 route = WatchesRoute,
@@ -258,21 +322,35 @@ fun DealRadarRoot(viewModel: DealRadarViewModel = viewModel()) {
                         startDestination = DealsRoute
                     ) {
                         composable<DealsRoute> {
-                            DealsFeedScreen(
+                            DealsScreen(
                                 state = dealsFeedState,
                                 deals = filteredDeals,
-                                hasGeminiKey = hasGeminiKey,
                                 onQueryChange = viewModel::updateQueryInput,
                                 onMaxPriceChange = viewModel::updateMaxPriceInput,
                                 onToggleStrictMode = viewModel::toggleStrictMode,
                                 onSearch = viewModel::searchDeals,
+                                onCancelSearch = viewModel::cancelSearch,
                                 onQuickSuggestion = viewModel::searchWithQuickSuggestion,
                                 onSelectCategory = viewModel::selectCategory,
                                 onSelectOrigin = viewModel::selectOriginFilter,
                                 onSelectBadgeFilter = viewModel::selectBadgeFilter,
+                                onSelectSort = viewModel::selectSort,
                                 onWatchCurrentQuery = viewModel::watchCurrentQuery,
-                                onToggleSaveDeal = viewModel::toggleSaveDeal,
-                                onScoreDealWithAi = viewModel::scoreDealWithAi
+                                onOpenDeal = { viewModel.openDealDetails(it) },
+                                onToggleSaveDeal = viewModel::toggleSaveDeal
+                            )
+                        }
+                        composable<BundlesRoute> {
+                            BundlesScreen(
+                                state = bundlesState,
+                                bundles = filteredBundles,
+                                onQueryChange = viewModel::updateBundleQuery,
+                                onSearch = viewModel::searchBundles,
+                                onCancel = viewModel::cancelBundleSearch,
+                                onSuggestion = viewModel::searchBundlesWith,
+                                onSelectOrigin = viewModel::selectBundleOrigin,
+                                onOpenBundle = { viewModel.openDealDetails(it.deal, it) },
+                                onToggleSave = viewModel::toggleSaveDeal
                             )
                         }
                         composable<WatchesRoute> {
@@ -300,14 +378,16 @@ fun DealRadarRoot(viewModel: DealRadarViewModel = viewModel()) {
                                 onUpdateShipping = viewModel::updateStoreShipping,
                                 onTestStore = viewModel::testStore,
                                 onAddCustomStore = viewModel::addCustomStore,
-                                onDeleteCustomStore = viewModel::deleteCustomStore
+                                onDeleteCustomStore = viewModel::deleteCustomStore,
+                                onSetStoresEnabled = viewModel::setStoresEnabled
                             )
                         }
                         composable<SettingsRoute> {
                             SettingsScreen(
                                 settings = settings,
-                                hasGeminiKey = hasGeminiKey,
-                                maskedGeminiKey = maskedGeminiKey,
+                                updateState = updateState,
+                                onCheckUpdate = { viewModel.checkForUpdate(showDialog = false) },
+                                onOpenUpdateDialog = { viewModel.openUpdateDialog() },
                                 onIntervalChange = viewModel::updateCheckInterval,
                                 onWifiOnlyChange = viewModel::setWifiOnly,
                                 onBatteryNotLowChange = viewModel::setBatteryNotLow,
@@ -315,7 +395,6 @@ fun DealRadarRoot(viewModel: DealRadarViewModel = viewModel()) {
                                 onRemoveMutedWord = viewModel::removeMutedWord,
                                 onUpdateAliExpressTrust = viewModel::updateAliExpressTrust,
                                 onUpdateCustomsRate = viewModel::updateCustomsRate,
-                                onSaveGeminiKey = viewModel::saveGeminiApiKey,
                                 onExportJson = viewModel::exportBackupJson,
                                 onImportJson = viewModel::importBackupJson
                             )
@@ -324,5 +403,28 @@ fun DealRadarRoot(viewModel: DealRadarViewModel = viewModel()) {
                 }
             }
         }
+    }
+
+    selectedDeal?.let { deal ->
+        DealDetailsSheet(
+            deal = deal,
+            bundle = selectedBundle?.takeIf { it.deal.uiKey == deal.uiKey },
+            history = selectedDealHistory,
+            customsRatePercent = settings.customsRatePercent,
+            onDismiss = viewModel::closeDealDetails,
+            onWatchPrice = viewModel::watchDeal,
+            onToggleSave = viewModel::toggleSaveDeal
+        )
+    }
+
+    if (showUpdateDialog) {
+        UpdateDialog(
+            state = updateState,
+            onDismiss = viewModel::dismissUpdateDialog,
+            onRetry = { viewModel.checkForUpdate(showDialog = true) },
+            onDownload = viewModel::downloadUpdate,
+            onCancelDownload = viewModel::cancelDownload,
+            onMessage = viewModel::showMessage
+        )
     }
 }

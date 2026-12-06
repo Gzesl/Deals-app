@@ -5,8 +5,18 @@ import com.example.domain.engine.QueryAndFilterEngine
 import com.example.domain.model.RawScrapedListing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import java.net.URI
 import java.net.URLEncoder
 import java.net.UnknownHostException
@@ -30,15 +40,25 @@ class StoreScraperService(
     val okHttpClient: OkHttpClient = defaultOkHttpClient()
 ) {
     companion object {
-        fun defaultOkHttpClient(): OkHttpClient {
-            return OkHttpClient.Builder()
+        /** One shared client: pooled keep-alive connections + wide dispatcher for 30+ parallel stores. */
+        val sharedClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
                 .dns(FallbackDns())
-                .connectTimeout(10, TimeUnit.SECONDS)
+                .dispatcher(Dispatcher().apply {
+                    maxRequests = 64
+                    maxRequestsPerHost = 6
+                })
+                .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
+                .connectTimeout(8, TimeUnit.SECONDS)
                 .readTimeout(12, TimeUnit.SECONDS)
+                .callTimeout(20, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
                 .followRedirects(true)
                 .followSslRedirects(true)
                 .build()
         }
+
+        fun defaultOkHttpClient(): OkHttpClient = sharedClient
     }
 
     fun buildTargetUrl(store: StoreEntity, rawQuery: String, templateOverride: String? = null): String {
@@ -180,8 +200,8 @@ class StoreScraperService(
         val dnsFailure: Boolean = false
     )
 
-    private suspend fun fetchViaOkHttp(url: String): HttpFetchOutput = withContext(Dispatchers.IO) {
-        try {
+    private suspend fun fetchViaOkHttp(url: String): HttpFetchOutput {
+        return try {
             val request = Request.Builder()
                 .url(url)
                 .header("User-Agent", WebViewFetcher.MOBILE_CHROME_UA)
@@ -191,10 +211,13 @@ class StoreScraperService(
                 .header("Cache-Control", "no-cache")
                 .header("Upgrade-Insecure-Requests", "1")
                 .build()
-            okHttpClient.newCall(request).execute().use { response ->
-                val body = response.body?.string()
-                HttpFetchOutput(code = response.code, html = body, error = null)
+            val response = okHttpClient.newCall(request).await()
+            response.use {
+                val body = withContext(Dispatchers.IO) { it.body?.string() }
+                HttpFetchOutput(code = it.code, html = body, error = null)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Throwable) {
             val isDns = generateSequence(e) { it.cause }.take(5).any { it is UnknownHostException }
             HttpFetchOutput(
@@ -205,4 +228,23 @@ class StoreScraperService(
             )
         }
     }
+}
+
+/** Suspends on an OkHttp call; cancelling the coroutine (e.g. a per-store timeout) cancels the socket. */
+suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->
+    cont.invokeOnCancellation {
+        try {
+            cancel()
+        } catch (_: Throwable) {
+        }
+    }
+    enqueue(object : Callback {
+        override fun onResponse(call: Call, response: Response) {
+            cont.resume(response)
+        }
+
+        override fun onFailure(call: Call, e: IOException) {
+            if (!cont.isCancelled) cont.resumeWithException(e)
+        }
+    })
 }

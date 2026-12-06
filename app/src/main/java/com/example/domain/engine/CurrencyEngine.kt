@@ -26,6 +26,10 @@ class CurrencyEngine(
         private const val ER_API_URL = "https://open.er-api.com/v6/latest/SAR"
         private const val CACHE_TTL_MS = 12L * 60L * 60L * 1000L // 12 hours
 
+        /** Saudi customs duty is waived for shipments valued under SAR 1,000; 15% VAT still applies. */
+        const val CUSTOMS_DUTY_FREE_THRESHOLD_SAR = 1000.0
+        const val SAUDI_VAT_RATE = 0.15
+
         // Exact fixed SAR conversion rates mandated by specification
         val FIXED_RATES_TO_SAR: Map<String, Double> = mapOf(
             "SAR" to 1.0,
@@ -140,13 +144,19 @@ class CurrencyEngine(
                 shippingSar = shippingSar,
                 customsSar = 0.0,
                 vatSar = 0.0,
-                totalLandedSar = total
+                totalLandedSar = total,
+                fxRateToSar = rateToSar
             )
         }
 
         val cifSar = itemSar + shippingSar
-        val customsSar = round2(cifSar * (customsRatePercent.coerceIn(0.0, 50.0) / 100.0))
-        val vatSar = round2((cifSar + customsSar) * 0.15)
+        val customsWaived = cifSar < CUSTOMS_DUTY_FREE_THRESHOLD_SAR
+        val customsSar = if (customsWaived) {
+            0.0
+        } else {
+            round2(cifSar * (customsRatePercent.coerceIn(0.0, 50.0) / 100.0))
+        }
+        val vatSar = round2((cifSar + customsSar) * SAUDI_VAT_RATE)
         val total = round2(cifSar + customsSar + vatSar)
 
         return LandedCostBreakdown(
@@ -154,7 +164,9 @@ class CurrencyEngine(
             shippingSar = shippingSar,
             customsSar = customsSar,
             vatSar = vatSar,
-            totalLandedSar = total
+            totalLandedSar = total,
+            fxRateToSar = rateToSar,
+            customsWaived = customsWaived
         )
     }
 

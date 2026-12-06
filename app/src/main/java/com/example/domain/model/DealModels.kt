@@ -37,7 +37,11 @@ data class LandedCostBreakdown(
     val shippingSar: Double,
     val customsSar: Double,
     val vatSar: Double,
-    val totalLandedSar: Double
+    val totalLandedSar: Double,
+    /** 1 unit of the store currency in SAR (1.0 for SAR stores). */
+    val fxRateToSar: Double = 1.0,
+    /** True when customs were waived (shipment value under the Saudi duty-free threshold). */
+    val customsWaived: Boolean = false
 )
 
 /**
@@ -76,7 +80,9 @@ data class StoreScanStatus(
     val rawExtractedCount: Int,
     val usedWebViewFallback: Boolean,
     val errorMessage: String? = null,
-    val implausiblePriceCount: Int = 0
+    val implausiblePriceCount: Int = 0,
+    val elapsedMs: Long = 0L,
+    val timedOut: Boolean = false
 )
 
 /**
@@ -104,9 +110,53 @@ data class DealItem(
     val sellerRating: Double? = null,
     val sellerOrders: Int? = null,
     val isAliExpressTrusted: Boolean = true,
-    val aiScore: Int? = null,
-    val aiVerdictAr: String? = null,
     val isSaved: Boolean = false,
     val median90dSar: Double? = null,
-    val min90dSar: Double? = null
+    val min90dSar: Double? = null,
+    /** Stable key used for 90-day price history. */
+    val productKey: String = id,
+    val specs: List<ProductSpec> = emptyList()
+)
+
+/** A spec extracted from the listing title, e.g. ("التخزين", "512GB"). */
+data class ProductSpec(val labelAr: String, val value: String)
+
+/** Progressive search events: one per store as it responds, then a final summary. */
+sealed class SearchEvent {
+    data class StoreDone(
+        val status: StoreScanStatus,
+        val deals: List<DealItem>
+    ) : SearchEvent()
+
+    data class Finished(
+        val storesScanned: Int,
+        val storesWithErrors: Int,
+        val elapsedMs: Long
+    ) : SearchEvent()
+}
+
+/** A detected multi-item kit/bundle/multi-pack with its savings estimate. */
+data class BundleDeal(
+    val deal: DealItem,
+    val kind: BundleKind,
+    val components: List<BundleComponent>,
+    val packCount: Int = 1,
+    /** Cheapest live single-item price of the base product (null if none found). */
+    val baseSinglePriceSar: Double?,
+    /** Base single price + estimated component prices bought separately. */
+    val separateTotalSar: Double?,
+    val savingsSar: Double?,
+    val savingsPercent: Int?
+)
+
+enum class BundleKind(val labelAr: String) {
+    STARTER_KIT("طقم بداية"),
+    BUNDLE("بندل"),
+    MULTI_PACK("عبوة متعددة"),
+    PREBUILT("تجميعة جاهزة")
+}
+
+data class BundleComponent(
+    val labelAr: String,
+    val estimatedSar: Double
 )

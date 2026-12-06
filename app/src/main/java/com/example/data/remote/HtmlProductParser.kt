@@ -59,14 +59,15 @@ object HtmlProductParser {
 
             // 2. Store-specific extractors
             results += when (store.id) {
-                "amazon_sa", "amazon_us", "amazon_ae" -> extractAmazon(doc, store, baseUrl)
+                "amazon_sa", "amazon_us", "amazon_ae", "amazon_uk", "amazon_de" -> extractAmazon(doc, store, baseUrl)
                 "noon_sa" -> extractNoon(doc, store, baseUrl)
                 "jarir", "stc_mystore", "elecrow" -> extractMagento(doc, store, baseUrl)
                 "extra" -> extractExtra(doc, store, baseUrl)
-                "q_store", "aleph_ksa", "infiniarc", "ameridroid" -> extractShopifyOrWoo(doc, store, baseUrl)
+                "q_store", "aleph_ksa", "infiniarc", "ameridroid", "geeks_valley", "pcd_sa", "electro_sa",
+                "the_pi_hut", "pimoroni" -> extractShopifyOrWoo(doc, store, baseUrl)
                 "samsung_sa" -> extractSamsung(doc, store, baseUrl)
                 "virgin_sa", "xcite_sa" -> extractCommerceTiles(doc, store, baseUrl)
-                "carrefour_sa" -> extractCarrefour(doc, store, baseUrl)
+                "carrefour_sa", "panda_sa" -> extractCarrefour(doc, store, baseUrl)
                 "rs_sa" -> extractRsComponents(doc, store, baseUrl)
                 "microless" -> extractMicroless(doc, store, baseUrl)
                 "aliexpress" -> extractAliExpress(doc, store, baseUrl)
@@ -739,6 +740,7 @@ object HtmlProductParser {
             .replace('\u066B', '.') // Arabic decimal separator ٫
             .replace('\u00A0', ' ')
             .lowercase()
+            .let(::normalizeEuropeanDecimals)
         if (text.isBlank()) return null
 
         var firstPlain: Double? = null
@@ -770,6 +772,16 @@ object HtmlProductParser {
             if (firstPlain == null) firstPlain = value
         }
         return firstPlain
+    }
+
+    /** "1.299,00 €" -> "1299.00 €" (only when the text is in euros, so "1,299" SAR stays a thousands separator). */
+    private fun normalizeEuropeanDecimals(text: String): String {
+        if (!text.contains('€') && !text.contains("eur")) return text
+        return text
+            .replace(Regex("""(\d{1,3}(?:\.\d{3})+),(\d{1,2})\b""")) { m ->
+                m.groupValues[1].replace(".", "") + "." + m.groupValues[2]
+            }
+            .replace(Regex("""\b(\d+),(\d{2})\b""")) { m -> m.groupValues[1] + "." + m.groupValues[2] }
     }
 
     // Class-name tokens that mark an element as NOT the current selling price

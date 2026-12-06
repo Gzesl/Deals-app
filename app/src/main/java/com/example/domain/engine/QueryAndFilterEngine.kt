@@ -217,10 +217,35 @@ object QueryAndFilterEngine {
         }
         val tokens = result.split(Regex("""\s+""")).filter { it.isNotBlank() }
         val mapped = tokens.map { token ->
-            WORD_TRANSLATIONS[token] ?: token
+            WORD_TRANSLATIONS[token] ?: MODEL_ALIASES[token] ?: token
         }
-        return mapped.joinToString(" ").replace(Regex("""\s+"""), " ").trim()
+        var joined = mapped.joinToString(" ")
+        // Split glued model names consistently on both query and title: "iphone17" -> "iphone 17", "pi5" -> "pi 5"
+        joined = GLUED_MODEL_REGEX.replace(joined) { m -> "${m.groupValues[1]} ${m.groupValues[2]}" }
+        return joined.replace(Regex("""\s+"""), " ").trim()
     }
+
+    /** Shorthand brand/model aliases used in Saudi shopping searches. */
+    private val MODEL_ALIASES = mapOf(
+        "ps5" to "playstation 5",
+        "ps4" to "playstation 4",
+        "rpi" to "raspberry pi",
+        "rpi5" to "raspberry pi 5",
+        "rpi4" to "raspberry pi 4",
+        "s24u" to "s24 ultra",
+        "s25u" to "s25 ultra",
+        "s26u" to "s26 ultra",
+        "mbp" to "macbook pro",
+        "mba" to "macbook air",
+        "xsx" to "xbox series x",
+        "xss" to "xbox series s",
+        "airpod" to "airpods",
+        "سويتش2" to "switch 2"
+    )
+
+    private val GLUED_MODEL_REGEX = Regex(
+        """\b(iphone|ipad|galaxy|pixel|fold|flip|note|pi|rtx|gtx|rx|ryzen|switch|watch|buds|tab|redmi|mate|nova|xperia)(\d{1,4})\b"""
+    )
 
     /**
      * Normalizes product titles/queries while keeping model numbers ("5"), "+" ("s26+"),
@@ -262,7 +287,8 @@ object QueryAndFilterEngine {
         rawQuery: String,
         listingTitle: String,
         strictMode: Boolean,
-        mutedWords: Set<String>
+        mutedWords: Set<String>,
+        allowAccessories: Boolean = false
     ): Boolean {
         if (listingTitle.isBlank()) return false
         val titleLower = normalizeDigits(listingTitle).lowercase()
@@ -283,7 +309,8 @@ object QueryAndFilterEngine {
 
         // 1. Always reject hard junk (cases, covers, screen protectors, empty boxes, stickers) unless asked
         val queryLower = rawQuery.lowercase()
-        val queryRequestsHardJunk = (ALWAYS_JUNK_KEYWORDS_EN + ALWAYS_JUNK_KEYWORDS_AR).any {
+        // Bundle hunting keeps kits that include cases/chargers/cables
+        val queryRequestsHardJunk = allowAccessories || (ALWAYS_JUNK_KEYWORDS_EN + ALWAYS_JUNK_KEYWORDS_AR).any {
             queryLower.contains(it) || expandedQuery.contains(it)
         }
         if (!queryRequestsHardJunk) {
@@ -301,7 +328,7 @@ object QueryAndFilterEngine {
             "هوب", "محول", "شاشة", "كيبورد", "لابديك"
         ).any { it in queryLower || it in expandedQuery }
 
-        val queryRequestsPeripheral = isHubMonitorOrKeyboardQuery ||
+        val queryRequestsPeripheral = allowAccessories || isHubMonitorOrKeyboardQuery ||
             (PERIPHERAL_ACCESSORY_KEYWORDS_EN + PERIPHERAL_ACCESSORY_KEYWORDS_AR).any {
                 queryLower.contains(it) || expandedQuery.contains(it)
             }

@@ -83,16 +83,16 @@ abstract class AppDatabase : RoomDatabase() {
             storeDao.upsertAll(merged)
             // Remove legacy built-in iherb if still uncustomized
             if (existingById.containsKey("iherb") && existingById["iherb"]?.isCustom == false) {
-                // Keep only the 16 requested built-in stores + user custom stores
                 storeDao.deleteBuiltInById("iherb")
             }
         }
 
         /**
-         * Pre-loads 16 major Saudi domestic and international stores.
+         * Built-in catalogue: 17 Saudi stores (general, electronics, maker/Raspberry Pi) and
+         * 14 trusted international stores (landed cost adds shipping, customs and 15% VAT).
          */
         fun defaultStores(): List<StoreEntity> = listOf(
-            // 12 Domestic Saudi Stores (SAR)
+            // Saudi stores (SAR)
             StoreEntity(
                 id = "amazon_sa",
                 nameAr = "أمازون السعودية",
@@ -250,6 +250,57 @@ abstract class AppDatabase : RoomDatabase() {
                 shippingFeeOriginal = 0.0,
                 freeShippingThresholdOriginal = 0.0
             ),
+            StoreEntity(
+                id = "geeks_valley",
+                nameAr = "وادي العباقرة (Geeks Valley)",
+                nameEn = "Geeks Valley",
+                domain = "geeksvalley.com",
+                searchUrlTemplate = "https://geeksvalley.com/?s={q}&post_type=product",
+                fallbackSearchUrlTemplate = "https://geeksvalley.com/search?q={q}",
+                currencyCode = "SAR",
+                isDomestic = true,
+                isEnabled = true,
+                shippingFeeOriginal = 25.0,
+                freeShippingThresholdOriginal = 300.0
+            ),
+            StoreEntity(
+                id = "pcd_sa",
+                nameAr = "بي سي دي (PCD)",
+                nameEn = "PCD Saudi",
+                domain = "pcd.com.sa",
+                searchUrlTemplate = "https://pcd.com.sa/search?q={q}",
+                fallbackSearchUrlTemplate = "https://pcd.com.sa/?s={q}&post_type=product",
+                currencyCode = "SAR",
+                isDomestic = true,
+                isEnabled = true,
+                shippingFeeOriginal = 30.0,
+                freeShippingThresholdOriginal = 500.0
+            ),
+            StoreEntity(
+                id = "electro_sa",
+                nameAr = "إلكترو (Electro)",
+                nameEn = "Electro KSA",
+                domain = "electro.sa",
+                searchUrlTemplate = "https://electro.sa/search?q={q}",
+                fallbackSearchUrlTemplate = "https://www.electro.sa/?s={q}&post_type=product",
+                currencyCode = "SAR",
+                isDomestic = true,
+                isEnabled = true,
+                shippingFeeOriginal = 25.0,
+                freeShippingThresholdOriginal = 300.0
+            ),
+            StoreEntity(
+                id = "panda_sa",
+                nameAr = "بنده (Panda)",
+                nameEn = "Panda",
+                domain = "panda.sa",
+                searchUrlTemplate = "https://www.panda.sa/en/search?q={q}",
+                currencyCode = "SAR",
+                isDomestic = true,
+                isEnabled = true,
+                shippingFeeOriginal = 15.0,
+                freeShippingThresholdOriginal = 150.0
+            ),
             // International Major & Maker/SBC Stores (auto-converted to Landed SAR + shipping + customs + 15% VAT)
             StoreEntity(
                 id = "aliexpress",
@@ -334,6 +385,90 @@ abstract class AppDatabase : RoomDatabase() {
                 isEnabled = true,
                 shippingFeeOriginal = 35.0,
                 freeShippingThresholdOriginal = 500.0
+            ),
+            StoreEntity(
+                id = "amazon_uk",
+                nameAr = "أمازون بريطانيا",
+                nameEn = "Amazon UK",
+                domain = "amazon.co.uk",
+                searchUrlTemplate = "https://www.amazon.co.uk/s?k={q}",
+                currencyCode = "GBP",
+                isDomestic = false,
+                isEnabled = true,
+                shippingFeeOriginal = 15.0,
+                freeShippingThresholdOriginal = null
+            ),
+            StoreEntity(
+                id = "amazon_de",
+                nameAr = "أمازون ألمانيا",
+                nameEn = "Amazon Germany",
+                domain = "amazon.de",
+                searchUrlTemplate = "https://www.amazon.de/s?k={q}&language=en_GB",
+                currencyCode = "EUR",
+                isDomestic = false,
+                isEnabled = true,
+                shippingFeeOriginal = 18.0,
+                freeShippingThresholdOriginal = null
+            ),
+            StoreEntity(
+                id = "bh_photo",
+                nameAr = "بي آند إتش (B&H)",
+                nameEn = "B&H Photo Video",
+                domain = "bhphotovideo.com",
+                searchUrlTemplate = "https://www.bhphotovideo.com/c/search?q={q}",
+                currencyCode = "USD",
+                isDomestic = false,
+                isEnabled = true,
+                shippingFeeOriginal = 30.0,
+                freeShippingThresholdOriginal = null
+            ),
+            StoreEntity(
+                id = "the_pi_hut",
+                nameAr = "ذا باي هت (The Pi Hut)",
+                nameEn = "The Pi Hut",
+                domain = "thepihut.com",
+                searchUrlTemplate = "https://thepihut.com/search?q={q}",
+                currencyCode = "GBP",
+                isDomestic = false,
+                isEnabled = true,
+                shippingFeeOriginal = 18.0,
+                freeShippingThresholdOriginal = null
+            ),
+            StoreEntity(
+                id = "pimoroni",
+                nameAr = "بيموروني (Pimoroni)",
+                nameEn = "Pimoroni",
+                domain = "shop.pimoroni.com",
+                searchUrlTemplate = "https://shop.pimoroni.com/search?q={q}",
+                currencyCode = "GBP",
+                isDomestic = false,
+                isEnabled = true,
+                shippingFeeOriginal = 16.0,
+                freeShippingThresholdOriginal = null
+            ),
+            StoreEntity(
+                id = "adafruit",
+                nameAr = "أدافروت (Adafruit)",
+                nameEn = "Adafruit",
+                domain = "adafruit.com",
+                searchUrlTemplate = "https://www.adafruit.com/search?q={q}",
+                currencyCode = "USD",
+                isDomestic = false,
+                isEnabled = true,
+                shippingFeeOriginal = 25.0,
+                freeShippingThresholdOriginal = null
+            ),
+            StoreEntity(
+                id = "sparkfun",
+                nameAr = "سباركفن (SparkFun)",
+                nameEn = "SparkFun",
+                domain = "sparkfun.com",
+                searchUrlTemplate = "https://www.sparkfun.com/search/results?term={q}",
+                currencyCode = "USD",
+                isDomestic = false,
+                isEnabled = true,
+                shippingFeeOriginal = 25.0,
+                freeShippingThresholdOriginal = null
             )
         )
     }

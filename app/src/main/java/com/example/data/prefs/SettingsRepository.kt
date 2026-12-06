@@ -10,8 +10,6 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKeys
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -115,38 +113,5 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.ALIEXPRESS_MIN_ORDERS] = settings.aliExpressMinOrders
             prefs[Keys.CUSTOMS_RATE_PERCENT] = settings.customsRatePercent
         }
-    }
-}
-
-/**
- * Stores the optional user-provided GEMINI_API_KEY in EncryptedSharedPreferences.
- */
-class SecretKeyStore(context: Context) {
-    private val prefs by lazy {
-        try {
-            val masterKeyAlias = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
-            EncryptedSharedPreferences.create(
-                "deal_radar_secure_prefs",
-                masterKeyAlias,
-                context.applicationContext,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-        } catch (_: Throwable) {
-            // Fallback for test environments or restored backups with missing keystore key
-            context.applicationContext.getSharedPreferences("deal_radar_secure_prefs_fallback", Context.MODE_PRIVATE)
-        }
-    }
-
-    fun getGeminiApiKey(): String = prefs.getString(KEY_GEMINI, "")?.trim().orEmpty()
-
-    fun setGeminiApiKey(apiKey: String) {
-        prefs.edit().putString(KEY_GEMINI, apiKey.trim()).apply()
-    }
-
-    fun hasGeminiApiKey(): Boolean = getGeminiApiKey().isNotBlank()
-
-    companion object {
-        private const val KEY_GEMINI = "gemini_api_key"
     }
 }

@@ -26,7 +26,7 @@ import kotlin.coroutines.resume
  */
 class WebViewFetcher(private val context: Context) {
 
-    private val semaphore = Semaphore(2)
+    private val semaphore = Semaphore(3)
 
     companion object {
         const val MOBILE_CHROME_UA =

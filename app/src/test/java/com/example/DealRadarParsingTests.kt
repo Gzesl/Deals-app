@@ -4,7 +4,15 @@ import com.example.data.local.StoreEntity
 import com.example.data.remote.HtmlProductParser
 import com.example.data.update.UpdateCheckResult
 import com.example.data.update.UpdateChecker
+import com.example.domain.engine.BundleHunter
+import com.example.domain.engine.CurrencyEngine
 import com.example.domain.engine.QueryAndFilterEngine
+import com.example.domain.engine.SpecExtractor
+import com.example.domain.model.BundleKind
+import com.example.domain.model.DealBadgeType
+import com.example.domain.model.DealCategory
+import com.example.domain.model.DealItem
+import com.example.domain.model.LandedCostBreakdown
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -202,22 +210,92 @@ class DealRadarParsingTests {
     // ---------- token-free self update ----------
 
     @Test
-    fun `update checker reads release tag and apk asset`() {
-        assertEquals(3, UpdateChecker.parseVersionCode("v1.2-3"))
-        assertEquals("1.2", UpdateChecker.parseVersionName("v1.2-3"))
-        assertNull(UpdateChecker.parseVersionCode("latest"))
+    fun `update checker compares semantic versions from release tags`() {
+        assertEquals("2.0.15", UpdateChecker.versionNameFromTag("v2.0.15"))
+        assertEquals("1.1.2", UpdateChecker.versionNameFromTag("v1.1-2"))
+        assertTrue(UpdateChecker.compareVersions("2.0.10", "2.0.9") > 0)
+        assertTrue(UpdateChecker.compareVersions("2.0.0", "1.1") > 0)
+        assertEquals(0, UpdateChecker.compareVersions("2.0", "2.0.0"))
 
-        val checker = UpdateChecker(repo = "Gzesl/Deals-app", currentVersionCode = 2)
+        val checker = UpdateChecker(repo = "Gzesl/Deals-app", currentVersionName = "2.0.4")
         val newer = checker.parseRelease(
-            """{"tag_name":"v1.2-3","html_url":"https://github.com/Gzesl/Deals-app/releases/tag/v1.2-3","body":"fixes",
-               "assets":[{"name":"DealRadar-v1.2-3.apk","browser_download_url":"https://github.com/Gzesl/Deals-app/releases/download/v1.2-3/DealRadar-v1.2-3.apk"}]}"""
+            """{"tag_name":"v2.0.12","html_url":"https://github.com/Gzesl/Deals-app/releases/tag/v2.0.12","body":"- faster search",
+               "assets":[{"name":"DealRadar-v2.0.12.apk","size":7340032,"browser_download_url":"https://github.com/Gzesl/Deals-app/releases/download/v2.0.12/DealRadar-v2.0.12.apk"}]}"""
         )
         assertTrue(newer is UpdateCheckResult.Available)
         newer as UpdateCheckResult.Available
-        assertEquals(3, newer.info.versionCode)
+        assertEquals("2.0.12", newer.info.versionName)
+        assertEquals(7340032L, newer.info.apkSizeBytes)
         assertTrue(newer.info.apkUrl.endsWith(".apk"))
+        assertEquals("- faster search", newer.info.notes)
 
-        val same = checker.parseRelease("""{"tag_name":"v1.1-2","assets":[]}""")
-        assertTrue(same is UpdateCheckResult.UpToDate)
+        assertTrue(checker.parseRelease("""{"tag_name":"v2.0.4","assets":[]}""") is UpdateCheckResult.UpToDate)
+        assertTrue(checker.parseRelease("""{"tag_name":"v1.1-2","assets":[]}""") is UpdateCheckResult.UpToDate)
+        assertTrue(checker.parseRelease("""{"tag_name":"v2.1.0","assets":[]}""") is UpdateCheckResult.NoApkPublished)
     }
+
+    // ---------- specs, bundles, aliases, customs ----------
+
+    @Test
+    fun `spec extractor reads memory storage screen and pack size`() {
+        val specs = SpecExtractor.extract("Samsung Galaxy Z Fold8 5G 12GB RAM 512GB 7.6 inch Silver").associate { it.labelAr to it.value }
+        assertEquals("12GB", specs["الذاكرة (RAM)"])
+        assertEquals("512GB", specs["التخزين"])
+        assertEquals("7.6 بوصة", specs["الشاشة"])
+        assertEquals("5G", specs["الشبكة"])
+        assertEquals("فضي", specs["اللون"])
+        assertEquals(4, SpecExtractor.packCount("Duracell AA Batteries, 4-Pack"))
+        assertNull(SpecExtractor.packCount("Raspberry Pi 5 8GB"))
+    }
+
+    @Test
+    fun `bundle hunter detects kits and computes savings against singles`() {
+        val kit = BundleHunter.detect("Raspberry Pi 5 8GB Starter Kit with Case, 27W Power Supply, 64GB microSD", "raspberry pi 5")
+        assertEquals(BundleKind.STARTER_KIT, kit!!.kind)
+        assertTrue(kit.components.size >= 3)
+        assertNull(BundleHunter.detect("Raspberry Pi 5 8GB", "raspberry pi 5"))
+        assertEquals(BundleKind.MULTI_PACK, BundleHunter.detect("Raspberry Pi 5 8GB (2-Pack)", "raspberry pi 5")!!.kind)
+
+        val single = deal("Raspberry Pi 5 8GB", 380.0)
+        val bundle = deal("Raspberry Pi 5 8GB Starter Kit with Case, Power Supply, microSD", 450.0)
+        val ranked = BundleHunter.rank("raspberry pi 5 8gb", listOf(single, bundle))
+        assertEquals(1, ranked.size)
+        assertEquals(380.0, ranked[0].baseSinglePriceSar!!, 0.01)
+        // 380 + 40 (case) + 45 (psu) + 35 (microSD) = 500 → saves 50
+        assertEquals(50.0, ranked[0].savingsSar!!, 0.01)
+    }
+
+    @Test
+    fun `model aliases expand common shorthand`() {
+        assertTrue(QueryAndFilterEngine.matchesListing("ps5", "Sony PlayStation 5 Slim Console Digital", true, emptySet()))
+        assertTrue(QueryAndFilterEngine.matchesListing("rpi5 8gb", "Raspberry Pi 5 8GB Single Board Computer", true, emptySet()))
+        assertTrue(QueryAndFilterEngine.matchesListing("iphone17 pro", "Apple iPhone 17 Pro 256GB", true, emptySet()))
+    }
+
+    @Test
+    fun `customs are waived under the duty free threshold but vat always applies`() {
+        val engine = CurrencyEngine()
+        val intl = StoreEntity(
+            id = "pimoroni", nameAr = "Pimoroni", nameEn = "Pimoroni", domain = "shop.pimoroni.com",
+            searchUrlTemplate = "https://shop.pimoroni.com/search?q={q}", currencyCode = "GBP", isDomestic = false,
+            shippingFeeOriginal = 10.0
+        )
+        val cheap = engine.calculateLandedCost(itemPriceOriginal = 60.0, rateToSar = 4.8, store = intl, customsRatePercent = 5.0)
+        assertTrue(cheap.customsWaived)
+        assertEquals(0.0, cheap.customsSar, 0.001)
+        assertEquals((60.0 + 10.0) * 4.8 * 0.15, cheap.vatSar, 0.01)
+        assertEquals(4.8, cheap.fxRateToSar, 0.0001)
+
+        val pricey = engine.calculateLandedCost(itemPriceOriginal = 600.0, rateToSar = 4.8, store = intl, customsRatePercent = 5.0)
+        assertFalse(pricey.customsWaived)
+        assertTrue(pricey.customsSar > 0.0)
+    }
+
+    private fun deal(title: String, priceSar: Double) = DealItem(
+        id = title, uiKey = title, title = title, storeId = "s", storeNameAr = "s", url = "https://x/$title",
+        liveSearchUrl = "https://x", imageUrl = null, isDomestic = true, originalPrice = priceSar,
+        originalCurrency = "SAR", wasPriceOriginal = null, wasPriceSar = null,
+        breakdown = LandedCostBreakdown(priceSar, 0.0, 0.0, 0.0, priceSar),
+        discountPercent = 0, badge = DealBadgeType.NEW_TRACKED, category = DealCategory.OTHER
+    )
 }

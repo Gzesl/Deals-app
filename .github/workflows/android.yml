@@ -1,4 +1,4 @@
-name: Android Debug APK
+name: Android APK
 
 on:
   push:
@@ -14,13 +14,20 @@ concurrency:
 
 jobs:
   build:
-    name: Build debug APK
+    name: Build, test and publish
     runs-on: ubuntu-latest
     timeout-minutes: 45
-
     steps:
+      # Every run gets a strictly increasing version so installed apps always see it as an update.
+      - name: Compute version
+        run: |
+          echo "APP_VERSION_CODE=$((100 + ${{ github.run_number }}))" >> "$GITHUB_ENV"
+          echo "APP_VERSION_NAME=2.0.${{ github.run_number }}" >> "$GITHUB_ENV"
+
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history for release changelogs
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -60,34 +67,53 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --stacktrace
 
-      - name: Upload APK
+      - name: Rename APK
+        id: apk
+        run: |
+          SRC=$(ls app/build/outputs/apk/debug/*.apk | head -1)
+          OUT="DealRadar-v${APP_VERSION_NAME}.apk"
+          cp "$SRC" "$OUT"
+          echo "path=$OUT" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: app-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: ${{ steps.apk.outputs.path }}
           if-no-files-found: error
 
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest --stacktrace
 
-      # On the default branch, each versionCode bump becomes a GitHub Release
-      # (tag v<versionName>-<versionCode>) with the APK attached; the in-app
-      # "البحث عن تحديث" button and background UpdateCheckWorker read it without a token.
-      - name: Publish release for new version
-        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.keystore.outputs.from_secret == 'true'
+      # Pushes to main and manual runs publish (or refresh) a release tagged v<versionName> with the APK.
+      # The in-app "البحث عن تحديث" button and the 12-hour background check read it without any token.
+      - name: Publish GitHub Release
+        if: >-
+          steps.keystore.outputs.from_secret == 'true' &&
+          (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
         env:
           GH_TOKEN: ${{ github.token }}
+          APK: ${{ steps.apk.outputs.path }}
         run: |
-          VERSION_NAME=$(sed -nE 's/^\s*versionName = "([^"]+)".*/\1/p' app/build.gradle.kts | head -1)
-          VERSION_CODE=$(sed -nE 's/^\s*versionCode = ([0-9]+).*/\1/p' app/build.gradle.kts | head -1)
-          TAG="v${VERSION_NAME}-${VERSION_CODE}"
+          TAG="v${APP_VERSION_NAME}"
+          PREV=$(git tag --list 'v*' --sort=-creatordate | grep -vx "$TAG" | head -1 || true)
+          {
+            echo "### ما الجديد"
+            if [ -n "$PREV" ]; then
+              git log --no-merges --pretty='- %s' "${PREV}..${GITHUB_SHA}" | head -40
+            else
+              git log --no-merges --pretty='- %s' -n 15 "${GITHUB_SHA}"
+            fi
+            echo
+            echo "الإصدار ${APP_VERSION_NAME} (${APP_VERSION_CODE})"
+          } > release-notes.md
           if gh release view "$TAG" > /dev/null 2>&1; then
-            echo "Release $TAG already exists; bump versionCode to publish a new one."
-            exit 0
+            gh release upload "$TAG" "$APK" --clobber
+            gh release edit "$TAG" --notes-file release-notes.md --latest
+          else
+            gh release create "$TAG" "$APK" \
+              --title "رادار العروض ${APP_VERSION_NAME}" \
+              --notes-file release-notes.md \
+              --target "$GITHUB_SHA" \
+              --latest
           fi
-          APK=$(ls app/build/outputs/apk/debug/*.apk | head -1)
-          cp "$APK" "DealRadar-${TAG}.apk"
-          gh release create "$TAG" "DealRadar-${TAG}.apk" \
-            --title "رادار العروض ${VERSION_NAME} (${VERSION_CODE})" \
-            --notes "Automated build from ${GITHUB_SHA}." \
-            --target "$GITHUB_SHA"
