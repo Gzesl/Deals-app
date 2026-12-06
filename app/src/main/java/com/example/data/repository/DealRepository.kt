@@ -7,9 +7,7 @@ import com.example.data.local.SavedDealEntity
 import com.example.data.local.StoreEntity
 import com.example.data.local.WatchEntity
 import com.example.data.prefs.AppSettings
-import com.example.data.prefs.SecretKeyStore
 import com.example.data.prefs.SettingsRepository
-import com.example.data.remote.GeminiDealScorer
 import com.example.data.remote.StoreFetchResult
 import com.example.data.remote.StoreScraperService
 import com.example.data.remote.WebViewFetcher
@@ -17,12 +15,19 @@ import com.example.domain.engine.CurrencyEngine
 import com.example.domain.engine.PriceHistoryAnalyzer
 import com.example.domain.engine.QueryAndFilterEngine
 import com.example.domain.model.DealItem
-import com.example.domain.model.StoreScanOutcome
 import com.example.domain.model.StoreScanStatus
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
+import com.example.domain.engine.SpecExtractor
+import com.example.domain.model.SearchEvent
+import com.example.domain.model.StoreScanOutcome
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -48,6 +53,11 @@ data class SearchExecutionReport(
 )
 
 class DealRepository(context: Context) {
+    companion object {
+        const val PER_STORE_TIMEOUT_MS = 18_000L
+        private const val NINETY_DAYS_MS = 90L * 24L * 60L * 60L * 1000L
+    }
+
     private val appContext = context.applicationContext
     private val db = AppDatabase.getInstance(appContext)
     private val storeDao = db.storeDao()
@@ -57,12 +67,10 @@ class DealRepository(context: Context) {
     private val currencyCacheDao = db.currencyCacheDao()
 
     val settingsRepository = SettingsRepository(appContext)
-    val secretKeyStore = SecretKeyStore(appContext)
     private val okHttpClient = StoreScraperService.defaultOkHttpClient()
     private val webViewFetcher = WebViewFetcher(appContext)
     private val scraperService = StoreScraperService(webViewFetcher, okHttpClient)
     val currencyEngine = CurrencyEngine(okHttpClient, currencyCacheDao)
-    private val geminiScorer = GeminiDealScorer(secretKeyStore, okHttpClient)
 
     private val backupJson = Json {
         ignoreUnknownKeys = true
@@ -82,196 +90,289 @@ class DealRepository(context: Context) {
         return scraperService.buildTargetUrl(store, effectiveQuery)
     }
 
+    /**
+     * Progressive search: every enabled store is fetched concurrently and emits a [SearchEvent.StoreDone]
+     * the moment it answers (or hits its own timeout), so results stream onto the screen immediately.
+     */
+    fun searchFlow(
+        rawQuery: String,
+        strictMode: Boolean,
+        explicitMaxPriceSar: Double? = null,
+        watchId: Long? = null,
+        allowAccessories: Boolean = false,
+        storeFilter: (StoreEntity) -> Boolean = { true },
+        perStoreTimeoutMs: Long = PER_STORE_TIMEOUT_MS,
+        /** Text listings must match; defaults to the fetched query (bundle hunting fetches "x kit" but matches "x"). */
+        matchQuery: String? = null
+    ): Flow<SearchEvent> = channelFlow {
+        val startedAt = System.currentTimeMillis()
+        val parsed = QueryAndFilterEngine.parseQuery(rawQuery)
+        val effectiveQuery = parsed.cleanQuery.ifBlank { rawQuery.trim() }
+        val matchingQuery = matchQuery?.let { m ->
+            QueryAndFilterEngine.parseQuery(m).cleanQuery.ifBlank { m.trim() }
+        } ?: effectiveQuery
+        val effectiveMaxPrice = explicitMaxPriceSar ?: parsed.maxPriceSar
+        val settings = settingsRepository.getSettingsSync()
+        val stores = storeDao.getEnabledStoresSync().filter(storeFilter)
+        val savedIds = savedDealDao.getAllSavedSync().map { it.id }.toSet()
+        val ninetyDaysAgo = startedAt - NINETY_DAYS_MS
+        priceHistoryDao.pruneOlderThan(ninetyDaysAgo)
+
+        // Warm FX rates once (cached 12h) so per-store processing never waits on the network for it
+        stores.map { it.currencyCode }.distinct().forEach { currencyEngine.getRateToSar(it) }
+
+        val errorCount = AtomicInteger(0)
+        stores.map { store ->
+            launch {
+                val storeStart = System.currentTimeMillis()
+                val fetched = withTimeoutOrNull(perStoreTimeoutMs) {
+                    try {
+                        scraperService.fetchStoreListings(store, effectiveQuery)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        StoreFetchResult(
+                            storeId = store.id,
+                            liveSearchUrl = scraperService.buildTargetUrl(store, effectiveQuery),
+                            listings = emptyList(),
+                            errorMessage = e.localizedMessage ?: "خطأ غير متوقع"
+                        )
+                    }
+                }
+                val timedOut = fetched == null
+                val result = fetched ?: StoreFetchResult(
+                    storeId = store.id,
+                    liveSearchUrl = scraperService.buildTargetUrl(store, effectiveQuery),
+                    listings = emptyList(),
+                    errorMessage = "انتهت مهلة المتجر (${perStoreTimeoutMs / 1000} ث)"
+                )
+                val processed = processStoreResult(
+                    store = store,
+                    fetchResult = result,
+                    effectiveQuery = matchingQuery,
+                    strictMode = strictMode,
+                    effectiveMaxPrice = effectiveMaxPrice,
+                    settings = settings,
+                    savedIds = savedIds,
+                    watchId = watchId,
+                    allowAccessories = allowAccessories,
+                    nowMs = startedAt
+                )
+                if (processed.status.outcome == StoreScanOutcome.FAILED) errorCount.incrementAndGet()
+                send(
+                    SearchEvent.StoreDone(
+                        status = processed.status.copy(
+                            elapsedMs = System.currentTimeMillis() - storeStart,
+                            timedOut = timedOut
+                        ),
+                        deals = processed.deals
+                    )
+                )
+            }
+        }.joinAll()
+
+        send(
+            SearchEvent.Finished(
+                storesScanned = stores.size,
+                storesWithErrors = errorCount.get(),
+                elapsedMs = System.currentTimeMillis() - startedAt
+            )
+        )
+    }.flowOn(Dispatchers.IO)
+
+    /** Collects the whole progressive search (used by the background watch worker). */
     suspend fun searchDeals(
         rawQuery: String,
         strictMode: Boolean,
         explicitMaxPriceSar: Double? = null,
         watchId: Long? = null
-    ): SearchExecutionReport = coroutineScope {
+    ): SearchExecutionReport {
+        val deals = mutableListOf<DealItem>()
+        val statuses = mutableListOf<StoreScanStatus>()
+        var finished: SearchEvent.Finished? = null
+        searchFlow(rawQuery, strictMode, explicitMaxPriceSar, watchId).collect { event ->
+            when (event) {
+                is SearchEvent.StoreDone -> {
+                    deals += event.deals
+                    statuses += event.status
+                }
+                is SearchEvent.Finished -> finished = event
+            }
+        }
         val parsed = QueryAndFilterEngine.parseQuery(rawQuery)
-        val effectiveQuery = parsed.cleanQuery.ifBlank { rawQuery.trim() }
-        val effectiveMaxPrice = explicitMaxPriceSar ?: parsed.maxPriceSar
+        return SearchExecutionReport(
+            deals = QueryAndFilterEngine.filterSuspiciousLowPrices(deals).sortedBy { it.breakdown.totalLandedSar },
+            storeStatuses = statuses,
+            storesScanned = finished?.storesScanned ?: statuses.size,
+            storesWithErrors = finished?.storesWithErrors ?: statuses.count { it.outcome == StoreScanOutcome.FAILED },
+            webViewFallbackUsedCount = statuses.count { it.usedWebViewFallback },
+            effectiveMaxPriceSar = explicitMaxPriceSar ?: parsed.maxPriceSar
+        )
+    }
 
-        val settings = settingsRepository.getSettingsSync()
-        val enabledStores = storeDao.getEnabledStoresSync()
-        val savedIds = savedDealDao.getAllSavedSync().map { it.id }.toSet()
-        val nowMs = System.currentTimeMillis()
-        val ninetyDaysAgo = nowMs - 90L * 24L * 60L * 60L * 1000L
+    private data class ProcessedStore(val status: StoreScanStatus, val deals: List<DealItem>)
 
-        priceHistoryDao.pruneOlderThan(ninetyDaysAgo)
+    private suspend fun processStoreResult(
+        store: StoreEntity,
+        fetchResult: StoreFetchResult,
+        effectiveQuery: String,
+        strictMode: Boolean,
+        effectiveMaxPrice: Double?,
+        settings: AppSettings,
+        savedIds: Set<String>,
+        watchId: Long?,
+        allowAccessories: Boolean,
+        nowMs: Long
+    ): ProcessedStore {
+        val ninetyDaysAgo = nowMs - NINETY_DAYS_MS
+        val deals = mutableListOf<DealItem>()
+        val observations = mutableListOf<PriceObservationEntity>()
+        var implausible = 0
+        val rateToSar = currencyEngine.getRateToSar(store.currencyCode)
 
-        val fetchResults = enabledStores.map { store ->
-            async {
-                val result = try {
-                    scraperService.fetchStoreListings(store, effectiveQuery)
-                } catch (e: Throwable) {
-                    StoreFetchResult(
-                        storeId = store.id,
-                        liveSearchUrl = scraperService.buildTargetUrl(store, effectiveQuery),
-                        listings = emptyList(),
-                        errorMessage = e.localizedMessage ?: "خطأ غير متوقع"
-                    )
-                }
-                store to result
-            }
-        }.awaitAll()
-
-        val allProcessedDeals = mutableListOf<DealItem>()
-        val storeStatuses = mutableListOf<StoreScanStatus>()
-        val newObservations = mutableListOf<PriceObservationEntity>()
-        var errorCount = 0
-        var webViewCount = 0
-        var itemCounter = 0
-
-        for ((store, fetchResult) in fetchResults) {
-            if (fetchResult.usedWebViewFallback) webViewCount++
-            var matchedForStore = 0
-
-            for (raw in fetchResult.listings) {
-                if (!store.isDirectProductUrl && effectiveQuery.isNotBlank()) {
-                    val matches = QueryAndFilterEngine.matchesListing(
-                        rawQuery = effectiveQuery,
-                        listingTitle = raw.title,
-                        strictMode = strictMode,
-                        mutedWords = settings.mutedWords
-                    )
-                    if (!matches) continue
-                }
-
-                val isAliExpress = store.id == "aliexpress" || store.domain.contains("aliexpress", ignoreCase = true)
-                val isTrusted = if (isAliExpress) {
-                    QueryAndFilterEngine.isAliExpressListingTrusted(
-                        sellerBadge = raw.sellerBadge,
-                        sellerRating = raw.sellerRating,
-                        sellerOrders = raw.sellerOrders,
-                        minRating = settings.aliExpressMinRating,
-                        minOrders = settings.aliExpressMinOrders
-                    )
-                } else {
-                    true
-                }
-
-                val rateToSar = currencyEngine.getRateToSar(raw.currencyCode)
-                val breakdown = currencyEngine.calculateLandedCost(
-                    itemPriceOriginal = raw.priceOriginal,
-                    rateToSar = rateToSar,
-                    store = store,
-                    customsRatePercent = settings.customsRatePercent
+        for ((index, raw) in fetchResult.listings.withIndex()) {
+            if (!store.isDirectProductUrl && effectiveQuery.isNotBlank()) {
+                val matches = QueryAndFilterEngine.matchesListing(
+                    rawQuery = effectiveQuery,
+                    listingTitle = raw.title,
+                    strictMode = strictMode,
+                    mutedWords = settings.mutedWords,
+                    allowAccessories = allowAccessories
                 )
-
-                if (effectiveMaxPrice != null && breakdown.totalLandedSar > effectiveMaxPrice) {
-                    continue
-                }
-
-                val wasPriceSar = raw.wasPriceOriginal
-                    ?.takeIf { it > raw.priceOriginal }
-                    ?.let { origWas ->
-                        currencyEngine.calculateLandedCost(
-                            itemPriceOriginal = origWas,
-                            rateToSar = rateToSar,
-                            store = store,
-                            customsRatePercent = settings.customsRatePercent
-                        ).totalLandedSar
-                    }
-
-                val productKey = PriceHistoryAnalyzer.canonicalProductKey(store.id, raw.title)
-                val history90d = priceHistoryDao.getObservationsForProduct(productKey, ninetyDaysAgo)
-                val analysis = PriceHistoryAnalyzer.analyze(
-                    currentLandedSar = breakdown.totalLandedSar,
-                    wasPriceSar = wasPriceSar,
-                    history90d = history90d,
-                    nowMs = nowMs
-                )
-
-                newObservations += PriceObservationEntity(
-                    productKey = productKey,
-                    watchId = watchId,
-                    storeId = store.id,
-                    title = raw.title,
-                    landedPriceSar = breakdown.totalLandedSar,
-                    originalPrice = raw.priceOriginal,
-                    originalCurrency = raw.currencyCode,
-                    wasPriceSar = wasPriceSar,
-                    observedAt = nowMs
-                )
-
-                matchedForStore++
-                itemCounter++
-                val uniqueUiKey = "${productKey}_${raw.url.hashCode()}_$itemCounter"
-
-                allProcessedDeals += DealItem(
-                    id = productKey,
-                    uiKey = uniqueUiKey,
-                    title = raw.title,
-                    storeId = store.id,
-                    storeNameAr = store.nameAr,
-                    url = raw.url,
-                    liveSearchUrl = fetchResult.liveSearchUrl,
-                    imageUrl = raw.imageUrl,
-                    isDomestic = store.isDomestic,
-                    originalPrice = raw.priceOriginal,
-                    originalCurrency = raw.currencyCode,
-                    wasPriceOriginal = raw.wasPriceOriginal,
-                    wasPriceSar = wasPriceSar,
-                    breakdown = breakdown,
-                    discountPercent = analysis.discountPercent,
-                    badge = analysis.badge,
-                    category = QueryAndFilterEngine.inferCategory(raw.title),
-                    sellerBadge = raw.sellerBadge,
-                    sellerRating = raw.sellerRating,
-                    sellerOrders = raw.sellerOrders,
-                    isAliExpressTrusted = isTrusted,
-                    isSaved = productKey in savedIds,
-                    median90dSar = analysis.median90dSar,
-                    min90dSar = analysis.min90dSar
-                )
+                if (!matches) continue
             }
 
-            val outcome = when {
-                matchedForStore > 0 -> StoreScanOutcome.FOUND_MATCHES
-                fetchResult.listings.isEmpty() && fetchResult.errorMessage != null -> {
-                    errorCount++
-                    StoreScanOutcome.FAILED
-                }
-                else -> StoreScanOutcome.ZERO_MATCHES
-            }
+            val isAliExpress = store.id == "aliexpress" || store.domain.contains("aliexpress", ignoreCase = true)
+            val isTrusted = !isAliExpress || QueryAndFilterEngine.isAliExpressListingTrusted(
+                sellerBadge = raw.sellerBadge,
+                sellerRating = raw.sellerRating,
+                sellerOrders = raw.sellerOrders,
+                minRating = settings.aliExpressMinRating,
+                minOrders = settings.aliExpressMinOrders
+            )
 
-            storeStatuses += StoreScanStatus(
+            val listingRate = if (raw.currencyCode.equals(store.currencyCode, ignoreCase = true)) {
+                rateToSar
+            } else {
+                currencyEngine.getRateToSar(raw.currencyCode)
+            }
+            val breakdown = currencyEngine.calculateLandedCost(
+                itemPriceOriginal = raw.priceOriginal,
+                rateToSar = listingRate,
+                store = store,
+                customsRatePercent = settings.customsRatePercent
+            )
+
+            // Reject misread prices (installments, cashback, points, delivery fees) far below what this product costs
+            if (!QueryAndFilterEngine.isPricePlausible(raw.title, breakdown.itemPriceSar)) {
+                implausible++
+                continue
+            }
+            if (effectiveMaxPrice != null && breakdown.totalLandedSar > effectiveMaxPrice) continue
+
+            val wasPriceSar = raw.wasPriceOriginal
+                ?.takeIf { it > raw.priceOriginal }
+                ?.let { origWas ->
+                    currencyEngine.calculateLandedCost(
+                        itemPriceOriginal = origWas,
+                        rateToSar = listingRate,
+                        store = store,
+                        customsRatePercent = settings.customsRatePercent
+                    ).totalLandedSar
+                }
+
+            val productKey = PriceHistoryAnalyzer.canonicalProductKey(store.id, raw.title)
+            val history90d = priceHistoryDao.getObservationsForProduct(productKey, ninetyDaysAgo)
+            val analysis = PriceHistoryAnalyzer.analyze(
+                currentLandedSar = breakdown.totalLandedSar,
+                wasPriceSar = wasPriceSar,
+                history90d = history90d,
+                nowMs = nowMs
+            )
+
+            observations += PriceObservationEntity(
+                productKey = productKey,
+                watchId = watchId,
+                storeId = store.id,
+                title = raw.title,
+                landedPriceSar = breakdown.totalLandedSar,
+                originalPrice = raw.priceOriginal,
+                originalCurrency = raw.currencyCode,
+                wasPriceSar = wasPriceSar,
+                observedAt = nowMs
+            )
+
+            deals += DealItem(
+                id = productKey,
+                uiKey = "${productKey}_${raw.url.hashCode()}_${store.id}_$index",
+                title = raw.title,
+                storeId = store.id,
+                storeNameAr = store.nameAr,
+                url = raw.url,
+                liveSearchUrl = fetchResult.liveSearchUrl,
+                imageUrl = raw.imageUrl,
+                isDomestic = store.isDomestic,
+                originalPrice = raw.priceOriginal,
+                originalCurrency = raw.currencyCode,
+                wasPriceOriginal = raw.wasPriceOriginal,
+                wasPriceSar = wasPriceSar,
+                breakdown = breakdown,
+                discountPercent = analysis.discountPercent,
+                badge = analysis.badge,
+                category = QueryAndFilterEngine.inferCategory(raw.title),
+                sellerBadge = raw.sellerBadge,
+                sellerRating = raw.sellerRating,
+                sellerOrders = raw.sellerOrders,
+                isAliExpressTrusted = isTrusted,
+                isSaved = productKey in savedIds,
+                median90dSar = analysis.median90dSar,
+                min90dSar = analysis.min90dSar,
+                productKey = productKey,
+                specs = SpecExtractor.extract(raw.title)
+            )
+        }
+
+        if (observations.isNotEmpty()) priceHistoryDao.insertObservations(observations)
+
+        val outcome = when {
+            deals.isNotEmpty() -> StoreScanOutcome.FOUND_MATCHES
+            fetchResult.listings.isEmpty() && fetchResult.errorMessage != null -> StoreScanOutcome.FAILED
+            else -> StoreScanOutcome.ZERO_MATCHES
+        }
+        return ProcessedStore(
+            status = StoreScanStatus(
                 storeId = store.id,
                 storeNameAr = store.nameAr,
                 domain = store.domain,
                 liveSearchUrl = fetchResult.liveSearchUrl,
                 outcome = outcome,
-                matchedCount = matchedForStore,
+                matchedCount = deals.size,
                 rawExtractedCount = fetchResult.listings.size,
                 usedWebViewFallback = fetchResult.usedWebViewFallback,
-                errorMessage = fetchResult.errorMessage
-            )
-        }
-
-        if (newObservations.isNotEmpty()) {
-            priceHistoryDao.insertObservations(newObservations)
-        }
-
-        // Hide suspicious listings priced < 55% of median across other stores, and sort flat by lowest Landed SAR across ALL stores
-        val safeDeals = QueryAndFilterEngine.filterSuspiciousLowPrices(allProcessedDeals)
-            .sortedBy { it.breakdown.totalLandedSar }
-
-        SearchExecutionReport(
-            deals = safeDeals,
-            storeStatuses = storeStatuses,
-            storesScanned = enabledStores.size,
-            storesWithErrors = errorCount,
-            webViewFallbackUsedCount = webViewCount,
-            effectiveMaxPriceSar = effectiveMaxPrice
+                errorMessage = fetchResult.errorMessage,
+                implausiblePriceCount = implausible
+            ),
+            deals = deals
         )
     }
 
-    suspend fun scoreDealWithAi(deal: DealItem): DealItem {
-        val result = geminiScorer.scoreDeal(deal) ?: return deal
-        return deal.copy(
-            aiScore = result.score,
-            aiVerdictAr = result.verdict_ar
+    suspend fun enabledStoreCount(): Int = storeDao.getEnabledStoresSync().size
+
+    fun observePriceHistoryForProduct(productKey: String): Flow<List<PriceObservationEntity>> =
+        priceHistoryDao.observeObservationsForProduct(productKey, System.currentTimeMillis() - NINETY_DAYS_MS)
+
+    /** Creates a price watch for a specific deal: alerts on any drop below today's landed price. */
+    suspend fun watchDeal(deal: DealItem): Long {
+        val query = deal.title
+            .split(Regex("""\s+"""))
+            .take(8)
+            .joinToString(" ")
+        return watchDao.insertWatch(
+            WatchEntity(
+                query = query,
+                targetPriceSar = (deal.breakdown.totalLandedSar - 1.0).coerceAtLeast(1.0),
+                strictMode = false
+            )
         )
     }
 
@@ -297,9 +398,7 @@ class DealRepository(context: Context) {
                     wasPriceSar = deal.wasPriceSar,
                     discountPercent = deal.discountPercent,
                     badgeType = deal.badge.name,
-                    isDomestic = deal.isDomestic,
-                    aiScore = deal.aiScore,
-                    aiVerdictAr = deal.aiVerdictAr
+                    isDomestic = deal.isDomestic
                 )
             )
             return true

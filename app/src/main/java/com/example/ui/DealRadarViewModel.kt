@@ -9,12 +9,24 @@ import com.example.data.local.SavedDealEntity
 import com.example.data.local.StoreEntity
 import com.example.data.local.WatchEntity
 import com.example.data.prefs.AppSettings
+import com.example.data.update.ApkInstaller
+import com.example.data.update.AppUpdateInfo
+import com.example.data.update.UpdateCheckResult
+import com.example.data.update.UpdateChecker
+import com.example.domain.engine.BundleHunter
+import com.example.domain.engine.QueryAndFilterEngine
+import com.example.domain.model.BundleDeal
 import com.example.domain.model.DealBadgeType
 import com.example.domain.model.DealCategory
 import com.example.domain.model.DealItem
+import com.example.domain.model.SearchEvent
+import com.example.domain.model.StoreScanOutcome
 import com.example.domain.model.StoreScanStatus
+import com.example.ui.components.formatSar
 import com.example.worker.DealCheckWorker
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -22,20 +34,29 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 
 enum class StoreOriginFilter(val labelAr: String) {
-    ALL("كل المتاجر"),
+    ALL("الكل"),
     DOMESTIC("محلي"),
     INTERNATIONAL("دولي")
 }
 
 enum class BadgeFilter(val labelAr: String) {
-    ALL("كل التصنيفات"),
-    GENUINE_ONLY("عروض حقيقية فقط"),
-    ALL_TIME_LOW_ONLY("أدنى سعر مسجل")
+    ALL("كل العروض"),
+    GENUINE_ONLY("تخفيض حقيقي"),
+    ALL_TIME_LOW_ONLY("أدنى سعر")
+}
+
+enum class DealSort(val labelAr: String) {
+    PRICE("الأرخص"),
+    DISCOUNT("أعلى خصم"),
+    DOMESTIC_FIRST("المحلي أولاً")
 }
 
 data class DealsFeedState(
@@ -45,24 +66,62 @@ data class DealsFeedState(
     val selectedCategory: DealCategory = DealCategory.ALL,
     val originFilter: StoreOriginFilter = StoreOriginFilter.ALL,
     val badgeFilter: BadgeFilter = BadgeFilter.ALL,
+    val sort: DealSort = DealSort.PRICE,
     val isSearching: Boolean = false,
     val hasSearchedOnce: Boolean = false,
+    val lastQuery: String = "",
     val rawDeals: List<DealItem> = emptyList(),
     val storeStatuses: List<StoreScanStatus> = emptyList(),
-    val storesScanned: Int = 0,
+    val storesTotal: Int = 0,
+    val storesDone: Int = 0,
     val storesWithErrors: Int = 0,
-    val webViewUsedCount: Int = 0,
-    val scoringDealIds: Set<String> = emptySet(),
+    val elapsedMs: Long = 0L,
     val statusMessage: String? = null
-)
+) {
+    val progress: Float get() = if (storesTotal == 0) 0f else storesDone.toFloat() / storesTotal
+}
+
+data class BundlesState(
+    val queryInput: String = "",
+    val isSearching: Boolean = false,
+    val hasSearched: Boolean = false,
+    val lastQuery: String = "",
+    val storesTotal: Int = 0,
+    val storesDone: Int = 0,
+    val bundles: List<BundleDeal> = emptyList(),
+    val baseSinglePriceSar: Double? = null,
+    val originFilter: StoreOriginFilter = StoreOriginFilter.ALL,
+    val statusMessage: String? = null
+) {
+    val progress: Float get() = if (storesTotal == 0) 0f else storesDone.toFloat() / storesTotal
+}
+
+sealed interface UpdateUiState {
+    data object Idle : UpdateUiState
+    data object Checking : UpdateUiState
+    data class UpToDate(val latestVersionName: String?) : UpdateUiState
+    data class Available(val info: AppUpdateInfo) : UpdateUiState
+    data class NoApk(val versionName: String, val releasePageUrl: String) : UpdateUiState
+    data class Failed(val messageAr: String) : UpdateUiState
+    data class Downloading(val info: AppUpdateInfo, val progress: Float) : UpdateUiState
+    data class ReadyToInstall(val info: AppUpdateInfo, val apk: File) : UpdateUiState
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DealRadarViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as DealRadarApp
     private val repository = app.repository
+    private val updateChecker by lazy { UpdateChecker() }
 
     private val _dealsFeedState = MutableStateFlow(DealsFeedState())
     val dealsFeedState: StateFlow<DealsFeedState> = _dealsFeedState.asStateFlow()
+
+    private val _bundlesState = MutableStateFlow(BundlesState())
+    val bundlesState: StateFlow<BundlesState> = _bundlesState.asStateFlow()
+
+    private var searchJob: Job? = null
+    private var bundleJob: Job? = null
+    private var downloadJob: Job? = null
 
     val stores: StateFlow<List<StoreEntity>> = repository.storesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -76,19 +135,14 @@ class DealRadarViewModel(application: Application) : AndroidViewModel(applicatio
     val settings: StateFlow<AppSettings> = repository.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
 
-    private val _savedIds = repository.savedDealIdsFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val savedIds: StateFlow<Set<String>> = repository.savedDealIdsFlow.map { it.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
-    val filteredDeals: StateFlow<List<DealItem>> = combine(
-        _dealsFeedState,
-        _savedIds
-    ) { state, savedIds ->
-        val savedSet = savedIds.toSet()
+    val filteredDeals: StateFlow<List<DealItem>> = combine(_dealsFeedState, savedIds) { state, saved ->
         state.rawDeals
-            .map { it.copy(isSaved = it.id in savedSet) }
+            .map { it.copy(isSaved = it.id in saved) }
             .filter { deal ->
-                val categoryOk = state.selectedCategory == DealCategory.ALL ||
-                    deal.category == state.selectedCategory
+                val categoryOk = state.selectedCategory == DealCategory.ALL || deal.category == state.selectedCategory
                 val originOk = when (state.originFilter) {
                     StoreOriginFilter.ALL -> true
                     StoreOriginFilter.DOMESTIC -> deal.isDomestic
@@ -102,206 +156,344 @@ class DealRadarViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 categoryOk && originOk && badgeOk
             }
-            .sortedBy { it.breakdown.totalLandedSar }
+            .let { list ->
+                when (state.sort) {
+                    DealSort.PRICE -> list.sortedBy { it.breakdown.totalLandedSar }
+                    DealSort.DISCOUNT -> list.sortedWith(
+                        compareByDescending<DealItem> { it.discountPercent }.thenBy { it.breakdown.totalLandedSar }
+                    )
+                    DealSort.DOMESTIC_FIRST -> list.sortedWith(
+                        compareByDescending<DealItem> { it.isDomestic }.thenBy { it.breakdown.totalLandedSar }
+                    )
+                }
+            }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val filteredBundles: StateFlow<List<BundleDeal>> = combine(_bundlesState, savedIds) { state, saved ->
+        state.bundles
+            .filter {
+                when (state.originFilter) {
+                    StoreOriginFilter.ALL -> true
+                    StoreOriginFilter.DOMESTIC -> it.deal.isDomestic
+                    StoreOriginFilter.INTERNATIONAL -> !it.deal.isDomestic
+                }
+            }
+            .map { it.copy(deal = it.deal.copy(isSaved = it.deal.id in saved)) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // ---------- deal details sheet ----------
+
+    private val _selectedDeal = MutableStateFlow<DealItem?>(null)
+    val selectedDeal: StateFlow<DealItem?> = combine(_selectedDeal, savedIds) { deal, saved ->
+        deal?.copy(isSaved = deal.id in saved)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    private val _selectedBundle = MutableStateFlow<BundleDeal?>(null)
+    val selectedBundle: StateFlow<BundleDeal?> = _selectedBundle.asStateFlow()
+
+    val selectedDealHistory: StateFlow<List<PriceObservationEntity>> = _selectedDeal
+        .flatMapLatest { deal ->
+            if (deal == null) flowOf(emptyList()) else repository.observePriceHistoryForProduct(deal.productKey)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun openDealDetails(deal: DealItem, bundle: BundleDeal? = null) {
+        _selectedBundle.value = bundle
+        _selectedDeal.value = deal
+    }
+
+    fun closeDealDetails() {
+        _selectedDeal.value = null
+        _selectedBundle.value = null
+    }
+
+    // ---------- watches chart ----------
 
     private val _selectedWatchForChart = MutableStateFlow<WatchEntity?>(null)
     val selectedWatchForChart: StateFlow<WatchEntity?> = _selectedWatchForChart.asStateFlow()
 
     val selectedWatchHistory: StateFlow<List<PriceObservationEntity>> = _selectedWatchForChart
         .flatMapLatest { watch ->
-            if (watch == null) flowOf(emptyList())
-            else repository.observePriceHistoryForWatch(watch.id)
+            if (watch == null) flowOf(emptyList()) else repository.observePriceHistoryForWatch(watch.id)
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _testingStoreIds = MutableStateFlow<Set<String>>(emptySet())
     val testingStoreIds: StateFlow<Set<String>> = _testingStoreIds.asStateFlow()
 
-    private val _hasGeminiKey = MutableStateFlow(repository.secretKeyStore.hasGeminiApiKey())
-    val hasGeminiKey: StateFlow<Boolean> = _hasGeminiKey.asStateFlow()
-
-    private val _maskedGeminiKey = MutableStateFlow(computeMaskedGeminiKey())
-    val maskedGeminiKey: StateFlow<String> = _maskedGeminiKey.asStateFlow()
-
     private val _uiBannerMessage = MutableStateFlow<String?>(null)
     val uiBannerMessage: StateFlow<String?> = _uiBannerMessage.asStateFlow()
+
+    fun showMessage(message: String) {
+        _uiBannerMessage.value = message
+    }
 
     fun clearBannerMessage() {
         _uiBannerMessage.value = null
     }
 
-    fun updateQueryInput(value: String) {
-        _dealsFeedState.update { it.copy(queryInput = value) }
-    }
+    // ---------- progressive deal search ----------
 
-    fun updateMaxPriceInput(value: String) {
-        _dealsFeedState.update { it.copy(maxPriceInput = value) }
-    }
+    fun updateQueryInput(value: String) = _dealsFeedState.update { it.copy(queryInput = value) }
+
+    fun updateMaxPriceInput(value: String) = _dealsFeedState.update { it.copy(maxPriceInput = value) }
 
     fun toggleStrictMode() {
-        val nextStrict = !_dealsFeedState.value.strictMode
-        _dealsFeedState.update { it.copy(strictMode = nextStrict) }
-        if (_dealsFeedState.value.hasSearchedOnce && _dealsFeedState.value.queryInput.isNotBlank()) {
-            searchDeals()
-        }
+        _dealsFeedState.update { it.copy(strictMode = !it.strictMode) }
+        val s = _dealsFeedState.value
+        if (s.hasSearchedOnce && s.queryInput.isNotBlank()) searchDeals()
     }
 
     fun selectCategory(category: DealCategory) {
         val state = _dealsFeedState.value
         val defaultQuery = category.defaultSearchQuery
         if (defaultQuery != null && (!state.hasSearchedOnce || state.queryInput.isBlank())) {
-            _dealsFeedState.update {
-                it.copy(
-                    selectedCategory = DealCategory.ALL,
-                    queryInput = defaultQuery
-                )
-            }
+            _dealsFeedState.update { it.copy(selectedCategory = DealCategory.ALL, queryInput = defaultQuery) }
             searchDeals()
         } else {
             _dealsFeedState.update { it.copy(selectedCategory = category) }
         }
     }
 
-    fun selectOriginFilter(filter: StoreOriginFilter) {
-        _dealsFeedState.update { it.copy(originFilter = filter) }
-    }
+    fun selectOriginFilter(filter: StoreOriginFilter) = _dealsFeedState.update { it.copy(originFilter = filter) }
 
-    fun selectBadgeFilter(filter: BadgeFilter) {
-        _dealsFeedState.update { it.copy(badgeFilter = filter) }
-    }
+    fun selectBadgeFilter(filter: BadgeFilter) = _dealsFeedState.update { it.copy(badgeFilter = filter) }
+
+    fun selectSort(sort: DealSort) = _dealsFeedState.update { it.copy(sort = sort) }
 
     fun searchWithQuickSuggestion(suggestion: String) {
         _dealsFeedState.update { it.copy(queryInput = suggestion) }
         searchDeals()
     }
 
+    fun cancelSearch() {
+        searchJob?.cancel()
+        _dealsFeedState.update {
+            it.copy(isSearching = false, statusMessage = "تم إيقاف البحث — ${it.rawDeals.size} عرض من ${it.storesDone} متجر")
+        }
+    }
+
     fun searchDeals() {
         val current = _dealsFeedState.value
         val query = current.queryInput.trim()
         if (query.isBlank()) {
-            _uiBannerMessage.value = "يرجى إدخال اسم منتج أو عبارة بحث"
+            _uiBannerMessage.value = "اكتب اسم المنتج أولاً"
             return
         }
         val explicitMax = current.maxPriceInput.trim().toDoubleOrNull()
+        val origin = current.originFilter
 
-        viewModelScope.launch {
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            val total = stores.value.count { it.isEnabled && origin.accepts(it) }
+                .takeIf { it > 0 } ?: repository.enabledStoreCount()
             _dealsFeedState.update {
-                it.copy(isSearching = true, statusMessage = null)
+                it.copy(
+                    isSearching = true,
+                    hasSearchedOnce = true,
+                    lastQuery = query,
+                    rawDeals = emptyList(),
+                    storeStatuses = emptyList(),
+                    storesTotal = total,
+                    storesDone = 0,
+                    storesWithErrors = 0,
+                    elapsedMs = 0L,
+                    statusMessage = null
+                )
             }
+            val collected = mutableListOf<DealItem>()
             try {
-                val report = repository.searchDeals(
+                repository.searchFlow(
                     rawQuery = query,
                     strictMode = current.strictMode,
-                    explicitMaxPriceSar = explicitMax
-                )
-                _dealsFeedState.update {
-                    it.copy(
-                        isSearching = false,
-                        hasSearchedOnce = true,
-                        rawDeals = report.deals,
-                        storeStatuses = report.storeStatuses,
-                        storesScanned = report.storesScanned,
-                        storesWithErrors = report.storesWithErrors,
-                        webViewUsedCount = report.webViewFallbackUsedCount,
-                        statusMessage = "تم فحص ${report.storesScanned} متجر والعثور على ${report.deals.size} عرض مرتبة من الأرخص"
-                    )
+                    explicitMaxPriceSar = explicitMax,
+                    storeFilter = { origin.accepts(it) }
+                ).collect { event ->
+                    when (event) {
+                        is SearchEvent.StoreDone -> {
+                            collected += event.deals
+                            val visible = QueryAndFilterEngine.filterSuspiciousLowPrices(collected.toList())
+                            _dealsFeedState.update {
+                                it.copy(
+                                    rawDeals = visible,
+                                    storeStatuses = it.storeStatuses + event.status,
+                                    storesDone = it.storesDone + 1,
+                                    storesWithErrors = it.storesWithErrors +
+                                        if (event.status.outcome == StoreScanOutcome.FAILED) 1 else 0
+                                )
+                            }
+                        }
+                        is SearchEvent.Finished -> _dealsFeedState.update {
+                            it.copy(
+                                isSearching = false,
+                                storesTotal = event.storesScanned,
+                                storesDone = event.storesScanned,
+                                elapsedMs = event.elapsedMs,
+                                statusMessage = "فحص ${event.storesScanned} متجر في ${formatSeconds(event.elapsedMs)} • ${it.rawDeals.size} عرض"
+                            )
+                        }
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 _dealsFeedState.update {
                     it.copy(
                         isSearching = false,
-                        hasSearchedOnce = true,
-                        statusMessage = "حدث خطأ أثناء الفحص: ${e.localizedMessage ?: "تحقق من اتصال الإنترنت"}"
+                        statusMessage = "حدث خطأ أثناء البحث: ${e.localizedMessage ?: "تحقق من اتصال الإنترنت"}"
                     )
                 }
             }
         }
     }
 
-    fun buildLiveSearchUrl(store: StoreEntity, rawQuery: String): String {
-        return repository.buildLiveSearchUrl(store, rawQuery.ifBlank { "samsung" })
-    }
+    fun buildLiveSearchUrl(store: StoreEntity, rawQuery: String): String =
+        repository.buildLiveSearchUrl(store, rawQuery.ifBlank { "samsung" })
 
     fun watchCurrentQuery() {
-        val query = _dealsFeedState.value.queryInput.trim()
+        val state = _dealsFeedState.value
+        val query = state.queryInput.trim()
         if (query.isBlank()) return
-        val maxPrice = _dealsFeedState.value.maxPriceInput.trim().toDoubleOrNull()
-        val strict = _dealsFeedState.value.strictMode
         viewModelScope.launch {
             repository.upsertWatch(
                 WatchEntity(
                     query = query,
-                    targetPriceSar = maxPrice,
-                    strictMode = strict
+                    targetPriceSar = state.maxPriceInput.trim().toDoubleOrNull(),
+                    strictMode = state.strictMode
                 )
             )
-            _uiBannerMessage.value = "تمت إضافة \"$query\" إلى قائمة المراقبة"
+            _uiBannerMessage.value = "تمت إضافة \"$query\" إلى المراقبة"
         }
     }
 
-    fun scoreDealWithAi(deal: DealItem) {
-        if (!repository.secretKeyStore.hasGeminiApiKey()) {
-            _uiBannerMessage.value = "أضف مفتاح GEMINI_API_KEY في الإعدادات لتفعيل التقييم الذكي"
-            return
-        }
+    fun watchDeal(deal: DealItem) {
         viewModelScope.launch {
-            _dealsFeedState.update { it.copy(scoringDealIds = it.scoringDealIds + deal.uiKey) }
-            val updated = repository.scoreDealWithAi(deal)
-            _dealsFeedState.update { state ->
-                val replaced = state.rawDeals.map { if (it.uiKey == deal.uiKey) updated else it }
-                state.copy(
-                    rawDeals = replaced,
-                    scoringDealIds = state.scoringDealIds - deal.uiKey
-                )
-            }
-            if (updated.aiScore == null) {
-                _uiBannerMessage.value = "تعذر الحصول على تقييم Gemini — تحقق من المفتاح أو الاتصال"
-            }
+            repository.watchDeal(deal)
+            _uiBannerMessage.value = "سننبهك عند انخفاض السعر عن ${formatSar(deal.breakdown.totalLandedSar)}"
         }
     }
 
     fun toggleSaveDeal(deal: DealItem) {
         viewModelScope.launch {
             val saved = repository.toggleSaveDeal(deal)
-            _uiBannerMessage.value = if (saved) "تم حفظ العرض" else "تمت إزالة العرض من المحفوظات"
+            _uiBannerMessage.value = if (saved) "تم حفظ العرض" else "أزيل العرض من المحفوظات"
         }
     }
 
     fun removeSavedDeal(dealId: String) {
-        viewModelScope.launch {
-            repository.deleteSavedDeal(dealId)
+        viewModelScope.launch { repository.deleteSavedDeal(dealId) }
+    }
+
+    // ---------- bundle hunting ----------
+
+    fun updateBundleQuery(value: String) = _bundlesState.update { it.copy(queryInput = value) }
+
+    fun selectBundleOrigin(filter: StoreOriginFilter) = _bundlesState.update { it.copy(originFilter = filter) }
+
+    fun searchBundlesWith(query: String) {
+        _bundlesState.update { it.copy(queryInput = query) }
+        searchBundles()
+    }
+
+    fun searchBundles() {
+        val query = _bundlesState.value.queryInput.trim()
+        if (query.isBlank()) {
+            _uiBannerMessage.value = "اكتب المنتج الذي تبحث عن بندل له"
+            return
+        }
+        bundleJob?.cancel()
+        bundleJob = viewModelScope.launch {
+            val storeCount = stores.value.count { it.isEnabled }.takeIf { it > 0 } ?: repository.enabledStoreCount()
+            _bundlesState.update {
+                it.copy(
+                    isSearching = true,
+                    hasSearched = true,
+                    lastQuery = query,
+                    storesTotal = storeCount * 2,
+                    storesDone = 0,
+                    bundles = emptyList(),
+                    baseSinglePriceSar = null,
+                    statusMessage = null
+                )
+            }
+            val collected = mutableListOf<DealItem>()
+            var finishedFlows = 0
+            try {
+                // Two streams in parallel: plain singles (for the base price) and kit/bundle phrasing
+                merge(
+                    repository.searchFlow(rawQuery = query, strictMode = true),
+                    repository.searchFlow(
+                        rawQuery = BundleHunter.bundleSearchQuery(query),
+                        strictMode = false,
+                        allowAccessories = true,
+                        matchQuery = query
+                    )
+                ).collect { event ->
+                    when (event) {
+                        is SearchEvent.StoreDone -> {
+                            collected += event.deals
+                            val unique = collected.distinctBy { it.url.ifBlank { it.uiKey } }
+                            val ranked = BundleHunter.rank(query, unique)
+                            _bundlesState.update {
+                                it.copy(
+                                    bundles = ranked,
+                                    baseSinglePriceSar = ranked.firstNotNullOfOrNull { b -> b.baseSinglePriceSar },
+                                    storesDone = it.storesDone + 1
+                                )
+                            }
+                        }
+                        is SearchEvent.Finished -> {
+                            finishedFlows++
+                            if (finishedFlows == 2) {
+                                _bundlesState.update {
+                                    it.copy(
+                                        isSearching = false,
+                                        storesDone = it.storesTotal,
+                                        statusMessage = if (it.bundles.isEmpty()) {
+                                            "لم نجد أطقماً أو بندلات لهذا المنتج حالياً"
+                                        } else {
+                                            "${it.bundles.size} بندل/طقم مرتبة حسب التوفير"
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                _bundlesState.update {
+                    it.copy(isSearching = false, statusMessage = "تعذر البحث: ${e.localizedMessage ?: "خطأ في الشبكة"}")
+                }
+            }
         }
     }
+
+    fun cancelBundleSearch() {
+        bundleJob?.cancel()
+        _bundlesState.update { it.copy(isSearching = false) }
+    }
+
+    // ---------- watches ----------
 
     fun saveWatch(existing: WatchEntity?, query: String, targetPriceSar: Double?, strictMode: Boolean) {
         if (query.isBlank()) return
         viewModelScope.launch {
-            val watch = existing?.copy(
-                query = query.trim(),
-                targetPriceSar = targetPriceSar,
-                strictMode = strictMode
-            ) ?: WatchEntity(
-                query = query.trim(),
-                targetPriceSar = targetPriceSar,
-                strictMode = strictMode
-            )
+            val watch = existing?.copy(query = query.trim(), targetPriceSar = targetPriceSar, strictMode = strictMode)
+                ?: WatchEntity(query = query.trim(), targetPriceSar = targetPriceSar, strictMode = strictMode)
             repository.upsertWatch(watch)
             _uiBannerMessage.value = if (existing == null) "تمت إضافة المراقبة" else "تم تحديث المراقبة"
         }
     }
 
     fun toggleWatchEnabled(watch: WatchEntity, enabled: Boolean) {
-        viewModelScope.launch {
-            repository.upsertWatch(watch.copy(isEnabled = enabled))
-        }
+        viewModelScope.launch { repository.upsertWatch(watch.copy(isEnabled = enabled)) }
     }
 
     fun deleteWatch(watchId: Long) {
         viewModelScope.launch {
-            if (_selectedWatchForChart.value?.id == watchId) {
-                _selectedWatchForChart.value = null
-            }
+            if (_selectedWatchForChart.value?.id == watchId) _selectedWatchForChart.value = null
             repository.deleteWatch(watchId)
         }
     }
@@ -316,13 +508,17 @@ class DealRadarViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun runImmediateBackgroundCheck() {
         DealCheckWorker.runImmediateCheck(app)
-        _uiBannerMessage.value = "بدأ فحص المراقبات في الخلفية الآن…"
+        _uiBannerMessage.value = "بدأ فحص المراقبات في الخلفية…"
     }
 
+    // ---------- stores ----------
+
     fun setStoreEnabled(storeId: String, enabled: Boolean) {
-        viewModelScope.launch {
-            repository.setStoreEnabled(storeId, enabled)
-        }
+        viewModelScope.launch { repository.setStoreEnabled(storeId, enabled) }
+    }
+
+    fun setStoresEnabled(storeIds: List<String>, enabled: Boolean) {
+        viewModelScope.launch { storeIds.forEach { repository.setStoreEnabled(it, enabled) } }
     }
 
     fun updateStoreShipping(storeId: String, shippingFee: Double, threshold: Double?) {
@@ -337,6 +533,8 @@ class DealRadarViewModel(application: Application) : AndroidViewModel(applicatio
             _testingStoreIds.update { it + store.id }
             val result = try {
                 repository.testStore(store)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 "تنبيه: ${e.localizedMessage ?: "تعذر الاتصال"}"
             }
@@ -345,88 +543,48 @@ class DealRadarViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun addCustomStore(
-        nameAr: String,
-        url: String,
-        currencyCode: String,
-        isDomestic: Boolean,
-        shippingFee: Double
-    ) {
+    fun addCustomStore(nameAr: String, url: String, currencyCode: String, isDomestic: Boolean, shippingFee: Double) {
         if (nameAr.isBlank() || url.isBlank()) return
         viewModelScope.launch {
             repository.addCustomStoreOrUrl(nameAr, url, currencyCode, isDomestic, shippingFee)
-            _uiBannerMessage.value = "تمت إضافة المتجر/الرابط بنجاح"
+            _uiBannerMessage.value = "تمت إضافة المتجر"
         }
     }
 
     fun deleteCustomStore(storeId: String) {
-        viewModelScope.launch {
-            repository.deleteCustomStore(storeId)
-        }
+        viewModelScope.launch { repository.deleteCustomStore(storeId) }
     }
 
-    fun updateCheckInterval(minutes: Int) {
-        viewModelScope.launch {
-            repository.settingsRepository.setCheckIntervalMinutes(minutes)
-            val updated = repository.settingsRepository.getSettingsSync()
-            DealCheckWorker.schedulePeriodic(app, updated)
-        }
-    }
+    // ---------- settings ----------
 
-    fun setWifiOnly(wifiOnly: Boolean) {
-        viewModelScope.launch {
-            repository.settingsRepository.setWifiOnly(wifiOnly)
-            val updated = repository.settingsRepository.getSettingsSync()
-            DealCheckWorker.schedulePeriodic(app, updated)
-        }
-    }
+    fun updateCheckInterval(minutes: Int) = rescheduleAfter { repository.settingsRepository.setCheckIntervalMinutes(minutes) }
 
-    fun setBatteryNotLow(batteryNotLow: Boolean) {
+    fun setWifiOnly(wifiOnly: Boolean) = rescheduleAfter { repository.settingsRepository.setWifiOnly(wifiOnly) }
+
+    fun setBatteryNotLow(batteryNotLow: Boolean) =
+        rescheduleAfter { repository.settingsRepository.setBatteryNotLow(batteryNotLow) }
+
+    private fun rescheduleAfter(change: suspend () -> Unit) {
         viewModelScope.launch {
-            repository.settingsRepository.setBatteryNotLow(batteryNotLow)
-            val updated = repository.settingsRepository.getSettingsSync()
-            DealCheckWorker.schedulePeriodic(app, updated)
+            change()
+            DealCheckWorker.schedulePeriodic(app, repository.settingsRepository.getSettingsSync())
         }
     }
 
     fun addMutedWord(word: String) {
-        viewModelScope.launch {
-            repository.settingsRepository.addMutedWord(word)
-        }
+        viewModelScope.launch { repository.settingsRepository.addMutedWord(word) }
     }
 
     fun removeMutedWord(word: String) {
-        viewModelScope.launch {
-            repository.settingsRepository.removeMutedWord(word)
-        }
+        viewModelScope.launch { repository.settingsRepository.removeMutedWord(word) }
     }
 
     fun updateAliExpressTrust(minRating: Double, minOrders: Int) {
-        viewModelScope.launch {
-            repository.settingsRepository.setAliExpressTrust(minRating, minOrders)
-        }
+        viewModelScope.launch { repository.settingsRepository.setAliExpressTrust(minRating, minOrders) }
     }
 
     fun updateCustomsRate(percent: Double) {
-        viewModelScope.launch {
-            repository.settingsRepository.setCustomsRatePercent(percent)
-        }
-    }
-
-    fun saveGeminiApiKey(key: String) {
-        repository.secretKeyStore.setGeminiApiKey(key)
-        _hasGeminiKey.value = repository.secretKeyStore.hasGeminiApiKey()
-        _maskedGeminiKey.value = computeMaskedGeminiKey()
-        _uiBannerMessage.value = if (_hasGeminiKey.value) {
-            "تم حفظ مفتاح Gemini مشفراً على الجهاز"
-        } else {
-            "تم مسح مفتاح Gemini"
-        }
-    }
-
-    private fun computeMaskedGeminiKey(): String {
-        val raw = repository.secretKeyStore.getGeminiApiKey()
-        return if (raw.length > 8) "${raw.take(4)}••••${raw.takeLast(4)}" else raw
+        viewModelScope.launch { repository.settingsRepository.setCustomsRatePercent(percent) }
     }
 
     suspend fun exportBackupJson(): String = repository.exportBackupJson()
@@ -440,4 +598,75 @@ class DealRadarViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
     }
+
+    // ---------- token-free self update ----------
+
+    private val _updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
+    val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
+
+    private val _showUpdateDialog = MutableStateFlow(false)
+    val showUpdateDialog: StateFlow<Boolean> = _showUpdateDialog.asStateFlow()
+
+    /** Opened from the "يتوفر تحديث جديد للتطبيق" notification: show the dialog and refresh release details. */
+    fun openUpdateDialogFromNotification() {
+        _showUpdateDialog.value = true
+        if (_updateState.value !is UpdateUiState.Downloading && _updateState.value !is UpdateUiState.ReadyToInstall) {
+            checkForUpdate(showDialog = true)
+        }
+    }
+
+    fun openUpdateDialog() {
+        _showUpdateDialog.value = true
+    }
+
+    fun dismissUpdateDialog() {
+        _showUpdateDialog.value = false
+    }
+
+    fun checkForUpdate(showDialog: Boolean = true) {
+        if (_updateState.value is UpdateUiState.Checking || _updateState.value is UpdateUiState.Downloading) return
+        viewModelScope.launch {
+            _updateState.value = UpdateUiState.Checking
+            if (showDialog) _showUpdateDialog.value = true
+            _updateState.value = when (val result = updateChecker.check()) {
+                is UpdateCheckResult.Available -> {
+                    _showUpdateDialog.value = true
+                    UpdateUiState.Available(result.info)
+                }
+                is UpdateCheckResult.UpToDate -> UpdateUiState.UpToDate(result.latestVersionName)
+                is UpdateCheckResult.NoApkPublished -> UpdateUiState.NoApk(result.versionName, result.releasePageUrl)
+                is UpdateCheckResult.Failed -> UpdateUiState.Failed(result.messageAr)
+            }
+        }
+    }
+
+    fun downloadUpdate(info: AppUpdateInfo) {
+        downloadJob?.cancel()
+        downloadJob = viewModelScope.launch {
+            _updateState.value = UpdateUiState.Downloading(info, 0f)
+            try {
+                val apk = updateChecker.downloadApk(info, ApkInstaller.updatesDir(app)) { p ->
+                    _updateState.value = UpdateUiState.Downloading(info, p)
+                }
+                _updateState.value = UpdateUiState.ReadyToInstall(info, apk)
+            } catch (e: CancellationException) {
+                _updateState.value = UpdateUiState.Available(info)
+                throw e
+            } catch (e: Throwable) {
+                _updateState.value = UpdateUiState.Failed("فشل تنزيل التحديث، تحقق من اتصالك وحاول مجدداً")
+            }
+        }
+    }
+
+    fun cancelDownload() {
+        downloadJob?.cancel()
+    }
+
+    private fun StoreOriginFilter.accepts(store: StoreEntity): Boolean = when (this) {
+        StoreOriginFilter.ALL -> true
+        StoreOriginFilter.DOMESTIC -> store.isDomestic
+        StoreOriginFilter.INTERNATIONAL -> !store.isDomestic
+    }
+
+    private fun formatSeconds(ms: Long): String = String.format(java.util.Locale.US, "%.1f ث", ms / 1000.0)
 }

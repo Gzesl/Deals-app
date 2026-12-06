@@ -58,6 +58,9 @@ import com.example.R
 import com.example.data.local.StoreEntity
 import com.example.ui.components.OneUiHeader
 import com.example.ui.components.openDealInCustomTab
+import com.example.ui.StoreOriginFilter
+import com.example.ui.components.AppFilterChip
+import com.example.ui.components.OriginFilterRow
 import com.example.ui.theme.BadgeGreen
 import com.example.ui.theme.BadgeGreenContainer
 import com.example.ui.theme.OneUiOutline
@@ -77,9 +80,19 @@ fun StoresScreen(
     onTestStore: (StoreEntity) -> Unit,
     onAddCustomStore: (name: String, url: String, currency: String, isDomestic: Boolean, shipping: Double) -> Unit,
     onDeleteCustomStore: (String) -> Unit,
+    onSetStoresEnabled: (List<String>, Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
+    var originFilter by remember { mutableStateOf(StoreOriginFilter.ALL) }
+    val visibleStores = stores.filter {
+        when (originFilter) {
+            StoreOriginFilter.ALL -> true
+            StoreOriginFilter.DOMESTIC -> it.isDomestic
+            StoreOriginFilter.INTERNATIONAL -> !it.isDomestic
+        }
+    }
+    val enabledCount = stores.count { it.isEnabled }
     var editingShippingStore by remember { mutableStateOf<StoreEntity?>(null) }
 
     Column(
@@ -90,8 +103,22 @@ fun StoresScreen(
     ) {
         OneUiHeader(
             title = stringResource(R.string.nav_stores),
-            subtitle = "٢٠ متجراً محلياً ودولياً ومتخصصاً في السايبرديك + روابط بحث مباشرة"
+            subtitle = "$enabledCount من ${stores.size} متجر مفعّل • ${stores.count { it.isDomestic }} محلي و${stores.count { !it.isDomestic }} دولي"
         )
+
+        OriginFilterRow(
+            selected = originFilter,
+            onSelect = { originFilter = it },
+            modifier = Modifier.padding(horizontal = 16.dp)
+        ) {
+            val allOn = visibleStores.isNotEmpty() && visibleStores.all { it.isEnabled }
+            AppFilterChip(
+                label = if (allOn) "تعطيل الكل" else "تفعيل الكل",
+                selected = false,
+                onClick = { onSetStoresEnabled(visibleStores.map { it.id }, !allOn) }
+            )
+        }
+        Spacer(modifier = Modifier.height(10.dp))
 
         Button(
             onClick = { showAddDialog = true },
@@ -114,7 +141,7 @@ fun StoresScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(stores, key = { it.id }) { store ->
+            items(visibleStores, key = { it.id }) { store ->
                 val liveUrl = buildLiveSearchUrl(store, activeSearchQuery)
                 StoreCard(
                     store = store,

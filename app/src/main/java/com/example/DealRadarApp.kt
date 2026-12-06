@@ -4,6 +4,7 @@ import android.app.Application
 import com.example.data.prefs.SettingsRepository
 import com.example.data.repository.DealRepository
 import com.example.worker.DealCheckWorker
+import com.example.worker.UpdateCheckWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,10 +20,15 @@ class DealRadarApp : Application() {
         super.onCreate()
         repository = DealRepository(this)
         DealCheckWorker.ensureChannel(this)
+        UpdateCheckWorker.ensureChannel(this)
 
         appScope.launch {
-            val settings = SettingsRepository(this@DealRadarApp).getSettingsSync()
-            DealCheckWorker.schedulePeriodic(this@DealRadarApp, settings)
+            // Scheduling must never crash app startup (e.g. WorkManager not initialized in tests)
+            runCatching {
+                val settings = SettingsRepository(this@DealRadarApp).getSettingsSync()
+                DealCheckWorker.schedulePeriodic(this@DealRadarApp, settings)
+            }
+            runCatching { UpdateCheckWorker.schedulePeriodic(this@DealRadarApp) }
         }
     }
 }
