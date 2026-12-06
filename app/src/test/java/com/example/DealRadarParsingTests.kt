@@ -4,7 +4,12 @@ import com.example.data.local.StoreEntity
 import com.example.data.remote.HtmlProductParser
 import com.example.data.update.UpdateCheckResult
 import com.example.data.update.UpdateChecker
+import com.example.data.bundles.BundleDiscovery
+import com.example.data.bundles.BundleFeedMerger
+import com.example.data.bundles.BundleFeedSnapshot
+import com.example.data.bundles.DiscoveredBundle
 import com.example.domain.engine.BundleHunter
+import com.example.domain.model.BundleDeal
 import com.example.domain.engine.CurrencyEngine
 import com.example.domain.engine.QueryAndFilterEngine
 import com.example.domain.engine.SpecExtractor
@@ -289,6 +294,49 @@ class DealRadarParsingTests {
         val pricey = engine.calculateLandedCost(itemPriceOriginal = 600.0, rateToSar = 4.8, store = intl, customsRatePercent = 5.0)
         assertFalse(pricey.customsWaived)
         assertTrue(pricey.customsSar > 0.0)
+    }
+
+    @Test
+    fun `bundle feed merges, keeps first-seen time, flags new high value and prunes stale`() {
+        val now = 10_000_000_000L
+        fun bundle(url: String, savings: Double?, price: Double = 400.0) = BundleDeal(
+            deal = deal("Raspberry Pi 5 Kit $url", price).copy(url = url),
+            kind = BundleKind.STARTER_KIT,
+            components = emptyList(),
+            baseSinglePriceSar = 380.0,
+            separateTotalSar = savings?.let { price + it },
+            savingsSar = savings,
+            savingsPercent = savings?.let { (it / (price + it) * 100).toInt() }
+        )
+        val stale = DiscoveredBundle(bundle("https://old.example/kit", 10.0), "PS5", 0L, now - BundleFeedMerger.MAX_AGE_MS - 1)
+        val first = BundleFeedMerger.merge(
+            BundleFeedSnapshot(bundles = listOf(stale)),
+            listOf(bundle("https://a.example/kit?ref=1", 80.0), bundle("https://b.example/kit", 5.0)),
+            "Raspberry Pi 5",
+            now
+        )
+        assertEquals(2, first.snapshot.bundles.size) // stale one pruned
+        assertEquals(1, first.newHighValue.size)
+        assertEquals("https://a.example/kit?ref=1", first.snapshot.bundles.first().bundle.deal.url) // biggest savings first
+
+        val later = now + 3_600_000L
+        val second = BundleFeedMerger.merge(first.snapshot, listOf(bundle("https://a.example/kit", 120.0)), "Raspberry Pi 5", later)
+        assertEquals(2, second.snapshot.bundles.size) // same product (query string ignored) updated, not duplicated
+        val updated = second.snapshot.bundles.first { it.bundle.savingsSar == 120.0 }
+        assertEquals(now, updated.firstSeenAt)
+        assertEquals(later, updated.lastSeenAt)
+        assertTrue(second.newHighValue.isEmpty())
+    }
+
+    @Test
+    fun `discovery seeds rotate and wrap around`() {
+        val size = BundleDiscovery.SEED_QUERIES.size
+        val (first, next) = BundleDiscovery.nextSeeds(0, 3)
+        assertEquals(BundleDiscovery.SEED_QUERIES.take(3), first)
+        assertEquals(3, next)
+        val (wrapped, after) = BundleDiscovery.nextSeeds(size - 1, 2)
+        assertEquals(listOf(BundleDiscovery.SEED_QUERIES.last(), BundleDiscovery.SEED_QUERIES.first()), wrapped)
+        assertEquals(1, after)
     }
 
     private fun deal(title: String, priceSar: Double) = DealItem(

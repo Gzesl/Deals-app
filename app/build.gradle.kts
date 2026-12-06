@@ -7,8 +7,8 @@ plugins {
 
 // CI passes APP_VERSION_CODE / APP_VERSION_NAME (derived from the run number) so every build is newer
 // than the last; local builds fall back to the defaults below.
-val appVersionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 3
-val appVersionName = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "2.0.0"
+val appVersionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 4
+val appVersionName = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "2.1.0"
 
 // owner/repo whose GitHub Releases feed the in-app updater: CI env first, then the git remote.
 val updateRepo: String = run {

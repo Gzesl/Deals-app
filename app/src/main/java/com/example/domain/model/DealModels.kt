@@ -1,8 +1,11 @@
 package com.example.domain.model
 
+import kotlinx.serialization.Serializable
+
 /**
  * Honest deal classification badges computed from 90-day Room price history and "was" price analysis.
  */
+@Serializable
 enum class DealBadgeType(val labelAr: String, val emoji: String) {
     ALL_TIME_LOW("أدنى سعر مسجل", "🟢"),
     GENUINE_DROP("انخفاض حقيقي", "🟢"),
@@ -15,6 +18,7 @@ enum class DealBadgeType(val labelAr: String, val emoji: String) {
 /**
  * High-level product categories for quick filtering in the Deals Feed.
  */
+@Serializable
 enum class DealCategory(val labelAr: String, val defaultSearchQuery: String? = null) {
     ALL("الكل"),
     RASPBERRY_PI_CYBERDECK("راسبيري باي وقطع سايبرديك", "Raspberry Pi 5 8GB"),
@@ -32,6 +36,7 @@ enum class DealCategory(val labelAr: String, val defaultSearchQuery: String? = n
 /**
  * Full SAR landed-cost breakdown including shipping, customs, and 15% VAT for international stores.
  */
+@Serializable
 data class LandedCostBreakdown(
     val itemPriceSar: Double,
     val shippingSar: Double,
@@ -88,6 +93,7 @@ data class StoreScanStatus(
 /**
  * Fully analyzed, currency-converted, and badge-labeled deal shown in the UI and notifications.
  */
+@Serializable
 data class DealItem(
     val id: String,
     val uiKey: String,
@@ -119,6 +125,7 @@ data class DealItem(
 )
 
 /** A spec extracted from the listing title, e.g. ("التخزين", "512GB"). */
+@Serializable
 data class ProductSpec(val labelAr: String, val value: String)
 
 /** Progressive search events: one per store as it responds, then a final summary. */
@@ -136,6 +143,7 @@ sealed class SearchEvent {
 }
 
 /** A detected multi-item kit/bundle/multi-pack with its savings estimate. */
+@Serializable
 data class BundleDeal(
     val deal: DealItem,
     val kind: BundleKind,
@@ -149,6 +157,7 @@ data class BundleDeal(
     val savingsPercent: Int?
 )
 
+@Serializable
 enum class BundleKind(val labelAr: String) {
     STARTER_KIT("طقم بداية"),
     BUNDLE("بندل"),
@@ -156,6 +165,7 @@ enum class BundleKind(val labelAr: String) {
     PREBUILT("تجميعة جاهزة")
 }
 
+@Serializable
 data class BundleComponent(
     val labelAr: String,
     val estimatedSar: Double

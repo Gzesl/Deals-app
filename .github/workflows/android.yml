@@ -22,7 +22,7 @@ jobs:
       - name: Compute version
         run: |
           echo "APP_VERSION_CODE=$((100 + ${{ github.run_number }}))" >> "$GITHUB_ENV"
-          echo "APP_VERSION_NAME=2.0.${{ github.run_number }}" >> "$GITHUB_ENV"
+          echo "APP_VERSION_NAME=2.1.${{ github.run_number }}" >> "$GITHUB_ENV"
 
       - name: Checkout
         uses: actions/checkout@v4

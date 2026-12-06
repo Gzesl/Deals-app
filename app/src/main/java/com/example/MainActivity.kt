@@ -69,6 +69,7 @@ import com.example.ui.screens.BundlesScreen
 import com.example.ui.screens.DealDetailsSheet
 import com.example.ui.screens.DealsScreen
 import com.example.ui.screens.UpdateDialog
+import com.example.worker.BundleHuntWorker
 import com.example.worker.UpdateCheckWorker
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StoresScreen
@@ -128,6 +129,10 @@ class MainActivity : ComponentActivity() {
 
     /** The "يتوفر تحديث جديد للتطبيق" notification opens the app straight into the update dialog. */
     private fun handleUpdateIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(BundleHuntWorker.EXTRA_OPEN_BUNDLES, false) == true) {
+            intent.removeExtra(BundleHuntWorker.EXTRA_OPEN_BUNDLES)
+            viewModel.requestOpenBundles()
+        }
         if (intent?.getBooleanExtra(UpdateCheckWorker.EXTRA_OPEN_UPDATE, false) == true) {
             intent.removeExtra(UpdateCheckWorker.EXTRA_OPEN_UPDATE)
             viewModel.openUpdateDialogFromNotification()
@@ -158,6 +163,10 @@ fun DealRadarRoot(viewModel: DealRadarViewModel = viewModel()) {
     val selectedDealHistory by viewModel.selectedDealHistory.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
+    val bundleFeed by viewModel.bundleFeed.collectAsStateWithLifecycle()
+    val feedBundles by viewModel.feedBundles.collectAsStateWithLifecycle()
+    val isHuntingBundles by viewModel.isHuntingBundles.collectAsStateWithLifecycle()
+    val openBundlesRequest by viewModel.openBundlesRequest.collectAsStateWithLifecycle()
 
     // Ask once for notification permission (Android 13+); a denial is respected and never crashes.
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -232,6 +241,13 @@ fun DealRadarRoot(viewModel: DealRadarViewModel = viewModel()) {
             }
             launchSingleTop = true
             restoreState = true
+        }
+    }
+
+    LaunchedEffect(openBundlesRequest) {
+        if (openBundlesRequest) {
+            runCatching { navigateToTab(BundlesRoute) }
+            viewModel.consumeOpenBundlesRequest()
         }
     }
 
@@ -343,12 +359,20 @@ fun DealRadarRoot(viewModel: DealRadarViewModel = viewModel()) {
                         composable<BundlesRoute> {
                             BundlesScreen(
                                 state = bundlesState,
-                                bundles = filteredBundles,
+                                searchResults = filteredBundles,
+                                feed = bundleFeed,
+                                feedBundles = feedBundles,
+                                isHunting = isHuntingBundles,
+                                intervalHours = settings.bundleIntervalHours,
+                                onVisible = viewModel::onBundlesTabVisible,
                                 onQueryChange = viewModel::updateBundleQuery,
                                 onSearch = viewModel::searchBundles,
-                                onCancel = viewModel::cancelBundleSearch,
-                                onSuggestion = viewModel::searchBundlesWith,
+                                onCancelSearch = viewModel::cancelBundleSearch,
+                                onClearSearch = viewModel::clearBundleSearch,
+                                onRefreshFeed = { viewModel.refreshBundleFeed(manual = true) },
                                 onSelectOrigin = viewModel::selectBundleOrigin,
+                                onSelectKind = viewModel::selectBundleKind,
+                                onSelectInterval = viewModel::setBundleInterval,
                                 onOpenBundle = { viewModel.openDealDetails(it.deal, it) },
                                 onToggleSave = viewModel::toggleSaveDeal
                             )
@@ -395,6 +419,8 @@ fun DealRadarRoot(viewModel: DealRadarViewModel = viewModel()) {
                                 onRemoveMutedWord = viewModel::removeMutedWord,
                                 onUpdateAliExpressTrust = viewModel::updateAliExpressTrust,
                                 onUpdateCustomsRate = viewModel::updateCustomsRate,
+                                onBundleIntervalChange = viewModel::setBundleInterval,
+                                onBundleNotificationsChange = viewModel::setBundleNotifications,
                                 onExportJson = viewModel::exportBackupJson,
                                 onImportJson = viewModel::importBackupJson
                             )

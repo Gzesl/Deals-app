@@ -26,8 +26,14 @@ data class AppSettings(
     val aliExpressMinRating: Double = 4.7,
     val aliExpressMinOrders: Int = 50,
     val customsRatePercent: Double = 5.0,
-    val lastBackgroundCheckAt: Long = 0L
+    val lastBackgroundCheckAt: Long = 0L,
+    /** Background bundle hunting interval; 2h balances freshness with battery and store rate limits. */
+    val bundleIntervalHours: Int = DEFAULT_BUNDLE_INTERVAL_HOURS,
+    val bundleNotifications: Boolean = true
 )
+
+const val DEFAULT_BUNDLE_INTERVAL_HOURS = 2
+val BUNDLE_INTERVAL_OPTIONS_HOURS = listOf(1, 2, 3, 6)
 
 class SettingsRepository(private val context: Context) {
     private object Keys {
@@ -39,6 +45,8 @@ class SettingsRepository(private val context: Context) {
         val ALIEXPRESS_MIN_ORDERS = intPreferencesKey("aliexpress_min_orders")
         val CUSTOMS_RATE_PERCENT = doublePreferencesKey("customs_rate_percent")
         val LAST_BACKGROUND_CHECK_AT = longPreferencesKey("last_background_check_at")
+        val BUNDLE_INTERVAL_HOURS = intPreferencesKey("bundle_interval_hours")
+        val BUNDLE_NOTIFICATIONS = booleanPreferencesKey("bundle_notifications")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -50,7 +58,9 @@ class SettingsRepository(private val context: Context) {
             aliExpressMinRating = prefs[Keys.ALIEXPRESS_MIN_RATING] ?: 4.7,
             aliExpressMinOrders = prefs[Keys.ALIEXPRESS_MIN_ORDERS] ?: 50,
             customsRatePercent = prefs[Keys.CUSTOMS_RATE_PERCENT] ?: 5.0,
-            lastBackgroundCheckAt = prefs[Keys.LAST_BACKGROUND_CHECK_AT] ?: 0L
+            lastBackgroundCheckAt = prefs[Keys.LAST_BACKGROUND_CHECK_AT] ?: 0L,
+            bundleIntervalHours = prefs[Keys.BUNDLE_INTERVAL_HOURS] ?: DEFAULT_BUNDLE_INTERVAL_HOURS,
+            bundleNotifications = prefs[Keys.BUNDLE_NOTIFICATIONS] ?: true
         )
     }
 
@@ -97,6 +107,14 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun setBundleIntervalHours(hours: Int) {
+        context.settingsDataStore.edit { it[Keys.BUNDLE_INTERVAL_HOURS] = hours.coerceIn(1, 24) }
+    }
+
+    suspend fun setBundleNotifications(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.BUNDLE_NOTIFICATIONS] = enabled }
+    }
+
     suspend fun updateLastBackgroundCheck(timestampMs: Long) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.LAST_BACKGROUND_CHECK_AT] = timestampMs
@@ -112,6 +130,8 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.ALIEXPRESS_MIN_RATING] = settings.aliExpressMinRating
             prefs[Keys.ALIEXPRESS_MIN_ORDERS] = settings.aliExpressMinOrders
             prefs[Keys.CUSTOMS_RATE_PERCENT] = settings.customsRatePercent
+            prefs[Keys.BUNDLE_INTERVAL_HOURS] = settings.bundleIntervalHours
+            prefs[Keys.BUNDLE_NOTIFICATIONS] = settings.bundleNotifications
         }
     }
 }

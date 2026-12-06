@@ -23,6 +23,12 @@ import com.example.domain.model.SearchEvent
 import com.example.domain.model.StoreScanOutcome
 import com.example.domain.model.StoreScanStatus
 import com.example.ui.components.formatSar
+import com.example.data.bundles.BundleFeedSnapshot
+import com.example.data.bundles.BundleFeedStore
+import com.example.data.bundles.BundleHuntRunner
+import com.example.data.bundles.DiscoveredBundle
+import com.example.domain.model.BundleKind
+import com.example.worker.BundleHuntWorker
 import com.example.worker.DealCheckWorker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -91,7 +97,10 @@ data class BundlesState(
     val bundles: List<BundleDeal> = emptyList(),
     val baseSinglePriceSar: Double? = null,
     val originFilter: StoreOriginFilter = StoreOriginFilter.ALL,
-    val statusMessage: String? = null
+    val kindFilter: BundleKind? = null,
+    val statusMessage: String? = null,
+    /** Live label while the discovery feed refreshes, e.g. "Raspberry Pi 5 (1/4)". */
+    val feedProgressLabel: String? = null
 ) {
     val progress: Float get() = if (storesTotal == 0) 0f else storesDone.toFloat() / storesTotal
 }
@@ -178,8 +187,106 @@ class DealRadarViewModel(application: Application) : AndroidViewModel(applicatio
                     StoreOriginFilter.INTERNATIONAL -> !it.deal.isDomestic
                 }
             }
+            .filter { state.kindFilter == null || it.kind == state.kindFilter }
             .map { it.copy(deal = it.deal.copy(isSaved = it.deal.id in saved)) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // ---------- always-on bundle discovery feed ----------
+
+    private val bundleStore = BundleFeedStore.get(app)
+    private val bundleRunner by lazy { BundleHuntRunner(repository, bundleStore) }
+    private var feedJob: Job? = null
+
+    val bundleFeed: StateFlow<BundleFeedSnapshot> = bundleStore.feed
+    val isHuntingBundles: StateFlow<Boolean> = bundleStore.isHunting
+
+    /** Discovered bundles filtered by origin, kind and the search box (instant, as you type). */
+    val feedBundles: StateFlow<List<DiscoveredBundle>> = combine(bundleStore.feed, _bundlesState, savedIds) { feed, state, saved ->
+        val terms = QueryAndFilterEngine.expandArabicToEnglish(state.queryInput.trim()).lowercase()
+            .split(' ').filter { it.isNotBlank() }
+        feed.bundles
+            .filter { d ->
+                val deal = d.bundle.deal
+                val originOk = when (state.originFilter) {
+                    StoreOriginFilter.ALL -> true
+                    StoreOriginFilter.DOMESTIC -> deal.isDomestic
+                    StoreOriginFilter.INTERNATIONAL -> !deal.isDomestic
+                }
+                val kindOk = state.kindFilter == null || d.bundle.kind == state.kindFilter
+                val haystack by lazy {
+                    QueryAndFilterEngine.expandArabicToEnglish("${deal.title} ${d.seedQuery} ${deal.storeNameAr}").lowercase()
+                }
+                originOk && kindOk && (terms.isEmpty() || terms.all { haystack.contains(it) })
+            }
+            .map { d -> d.copy(bundle = d.bundle.copy(deal = d.bundle.deal.copy(isSaved = d.bundle.deal.id in saved))) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** Called when the Bundles tab is shown: refresh if the feed is empty or older than the hunt interval. */
+    fun onBundlesTabVisible() {
+        val feed = bundleStore.feed.value
+        val intervalMs = settings.value.bundleIntervalHours * 60L * 60L * 1000L
+        val stale = feed.lastRefreshAt == 0L || System.currentTimeMillis() - feed.lastRefreshAt > intervalMs
+        if ((feed.bundles.isEmpty() || stale) && !bundleStore.isHunting.value) refreshBundleFeed(manual = false)
+    }
+
+    fun refreshBundleFeed(manual: Boolean = true) {
+        if (bundleStore.isHunting.value) {
+            if (manual) _uiBannerMessage.value = "التحديث جارٍ بالفعل…"
+            return
+        }
+        feedJob?.cancel()
+        feedJob = viewModelScope.launch {
+            val before = bundleStore.feed.value.bundles.map { it.key }.toSet()
+            try {
+                val outcome = bundleRunner.hunt(seedCount = 4) { i, n, seed ->
+                    _bundlesState.update { it.copy(feedProgressLabel = "$seed (${i + 1}/$n)") }
+                }
+                if (outcome.ran && manual) {
+                    val added = bundleStore.feed.value.bundles.count { it.key !in before }
+                    _uiBannerMessage.value = if (added > 0) "أُضيف $added بندل جديد" else "تم التحديث — لا بندلات جديدة الآن"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (manual) _uiBannerMessage.value = "تعذر تحديث البندلات، تحقق من الاتصال"
+            } finally {
+                _bundlesState.update { it.copy(feedProgressLabel = null) }
+            }
+        }
+    }
+
+    fun selectBundleKind(kind: BundleKind?) = _bundlesState.update { it.copy(kindFilter = kind) }
+
+    fun clearBundleSearch() {
+        bundleJob?.cancel()
+        _bundlesState.update {
+            it.copy(queryInput = "", isSearching = false, hasSearched = false, bundles = emptyList(), statusMessage = null)
+        }
+    }
+
+    fun setBundleInterval(hours: Int) {
+        viewModelScope.launch {
+            repository.settingsRepository.setBundleIntervalHours(hours)
+            BundleHuntWorker.schedulePeriodic(app, repository.settingsRepository.getSettingsSync(), replace = true)
+            _uiBannerMessage.value = "سيُحدَّث صيد البندلات تلقائياً كل $hours ساعة"
+        }
+    }
+
+    fun setBundleNotifications(enabled: Boolean) {
+        viewModelScope.launch { repository.settingsRepository.setBundleNotifications(enabled) }
+    }
+
+    private val _openBundlesRequest = MutableStateFlow(false)
+    val openBundlesRequest: StateFlow<Boolean> = _openBundlesRequest.asStateFlow()
+
+    /** From the "new bundles" notification. */
+    fun requestOpenBundles() {
+        _openBundlesRequest.value = true
+    }
+
+    fun consumeOpenBundlesRequest() {
+        _openBundlesRequest.value = false
+    }
 
     // ---------- deal details sheet ----------
 
@@ -567,7 +674,9 @@ class DealRadarViewModel(application: Application) : AndroidViewModel(applicatio
     private fun rescheduleAfter(change: suspend () -> Unit) {
         viewModelScope.launch {
             change()
-            DealCheckWorker.schedulePeriodic(app, repository.settingsRepository.getSettingsSync())
+            val updated = repository.settingsRepository.getSettingsSync()
+            DealCheckWorker.schedulePeriodic(app, updated)
+            BundleHuntWorker.schedulePeriodic(app, updated, replace = true)
         }
     }
 

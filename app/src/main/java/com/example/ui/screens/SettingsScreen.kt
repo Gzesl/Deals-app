@@ -58,6 +58,7 @@ import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.data.prefs.AppSettings
 import com.example.ui.UpdateUiState
+import com.example.data.prefs.BUNDLE_INTERVAL_OPTIONS_HOURS
 import com.example.ui.components.OneUiHeader
 import com.example.ui.components.formatRelativeDateAr
 import com.example.ui.theme.BadgeGreen
@@ -81,6 +82,8 @@ fun SettingsScreen(
     onRemoveMutedWord: (String) -> Unit,
     onUpdateAliExpressTrust: (Double, Int) -> Unit,
     onUpdateCustomsRate: (Double) -> Unit,
+    onBundleIntervalChange: (Int) -> Unit,
+    onBundleNotificationsChange: (Boolean) -> Unit,
     onExportJson: suspend () -> String,
     onImportJson: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -228,6 +231,37 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+        }
+
+        // Background bundle hunting
+        item {
+            SettingsSectionCard(title = "صيد البندلات التلقائي") {
+                Text(
+                    "يبحث التطبيق في الخلفية عن أطقم وبندلات جديدة في المتاجر المحلية والدولية",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    BUNDLE_INTERVAL_OPTIONS_HOURS.forEach { h ->
+                        FilterChip(
+                            selected = settings.bundleIntervalHours == h,
+                            onClick = { onBundleIntervalChange(h) },
+                            label = { Text("كل $h ساعة") }
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("إشعار عند العثور على بندلات جديدة", modifier = Modifier.weight(1f))
+                    Switch(checked = settings.bundleNotifications, onCheckedChange = onBundleNotificationsChange)
                 }
             }
         }
