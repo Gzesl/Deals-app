@@ -24,7 +24,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FileOpen
@@ -54,11 +53,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.data.prefs.AppSettings
+import com.example.ui.UpdateUiState
 import com.example.ui.components.OneUiHeader
 import com.example.ui.components.formatRelativeDateAr
 import com.example.ui.theme.BadgeGreen
@@ -72,8 +71,9 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
-    hasGeminiKey: Boolean,
-    maskedGeminiKey: String,
+    updateState: UpdateUiState,
+    onCheckUpdate: () -> Unit,
+    onOpenUpdateDialog: () -> Unit,
     onIntervalChange: (Int) -> Unit,
     onWifiOnlyChange: (Boolean) -> Unit,
     onBatteryNotLowChange: (Boolean) -> Unit,
@@ -81,7 +81,6 @@ fun SettingsScreen(
     onRemoveMutedWord: (String) -> Unit,
     onUpdateAliExpressTrust: (Double, Int) -> Unit,
     onUpdateCustomsRate: (Double) -> Unit,
-    onSaveGeminiKey: (String) -> Unit,
     onExportJson: suspend () -> String,
     onImportJson: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -133,7 +132,6 @@ fun SettingsScreen(
     }
 
     var newMutedWord by remember { mutableStateOf("") }
-    var geminiKeyInput by remember { mutableStateOf("") }
     var ratingSlider by remember(settings.aliExpressMinRating) {
         mutableFloatStateOf(settings.aliExpressMinRating.toFloat())
     }
@@ -174,6 +172,13 @@ fun SettingsScreen(
                         Text(stringResource(R.string.request_notifications_permission))
                     }
                 }
+            }
+        }
+
+        // Token-free in-app update check (GitHub Releases); background checks run via UpdateCheckWorker
+        item {
+            SettingsSectionCard(title = "تحديث التطبيق") {
+                AppUpdateCardContent(state = updateState, onCheck = onCheckUpdate, onOpenDialog = onOpenUpdateDialog)
             }
         }
 
@@ -322,60 +327,11 @@ fun SettingsScreen(
                     },
                     valueRange = 0f..25f
                 )
-            }
-        }
-
-        // Optional GEMINI_API_KEY stored in EncryptedSharedPreferences
-        item {
-            SettingsSectionCard(title = stringResource(R.string.settings_gemini_title)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = SamsungBlue)
-                    Text(
-                        text = if (hasGeminiKey) "مفعّل ($maskedGeminiKey) • gemini-3.8-flash" else "اختياري: أضف مفتاح Google AI Studio لتقييم جودة العروض",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (hasGeminiKey) BadgeGreen else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                OutlinedTextField(
-                    value = geminiKeyInput,
-                    onValueChange = { geminiKeyInput = it },
-                    label = { Text(stringResource(R.string.settings_gemini_hint)) },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("gemini_key_input")
+                Text(
+                    text = "تُعفى الشحنات الدولية التي تقل قيمتها عن 1,000 ر.س من الجمارك، وتُضاف ضريبة 15% دائماً.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = {
-                            onSaveGeminiKey(geminiKeyInput)
-                            geminiKeyInput = ""
-                        },
-                        enabled = geminiKeyInput.isNotBlank(),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("save_gemini_key_button")
-                    ) {
-                        Text(stringResource(R.string.save))
-                    }
-                    if (hasGeminiKey) {
-                        OutlinedButton(
-                            onClick = { onSaveGeminiKey("") },
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.height(48.dp)
-                        ) {
-                            Text("حذف المفتاح")
-                        }
-                    }
-                }
             }
         }
 

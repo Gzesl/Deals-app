@@ -168,11 +168,20 @@ class DealRadarEngineTests {
     }
 
     @Test
-    fun `default stores includes all 20 major saudi, maker, and international stores`() {
+    fun `default stores cover 31 saudi, maker, and international stores`() {
         val stores = AppDatabase.defaultStores()
-        assertEquals(20, stores.size)
-        assertEquals(13, stores.count { it.isDomestic })
-        assertEquals(7, stores.count { !it.isDomestic })
+        assertEquals(31, stores.size)
+        assertEquals(17, stores.count { it.isDomestic })
+        assertEquals(14, stores.count { !it.isDomestic })
+        assertEquals(stores.size, stores.map { it.id }.toSet().size)
+        listOf(
+            "geeks_valley", "rs_sa", "q_store", "amazon_sa", "noon_sa", "jarir", "extra", "infiniarc", "pcd_sa",
+            "electro_sa", "xcite_sa", "carrefour_sa", "panda_sa", "microless", "amazon_us", "amazon_uk", "amazon_de",
+            "amazon_ae", "newegg", "bh_photo", "aliexpress", "pimoroni", "the_pi_hut", "adafruit", "sparkfun"
+        ).forEach { id -> assertTrue("missing $id", stores.any { it.id == id }) }
+        stores.forEach { store ->
+            assertTrue("${store.id} template needs {q}", store.isDirectProductUrl || store.searchUrlTemplate.contains("{q}"))
+        }
         val qStore = stores.first { it.id == "q_store" }
         assertEquals("https://q.sa/search?q={q}", qStore.searchUrlTemplate)
         assertEquals("https://qstore.sa/search?q={q}", qStore.fallbackSearchUrlTemplate)

@@ -84,6 +84,9 @@ interface PriceHistoryDao {
     @Query("SELECT * FROM price_observations WHERE productKey = :productKey AND observedAt >= :sinceMs ORDER BY observedAt ASC")
     suspend fun getObservationsForProduct(productKey: String, sinceMs: Long): List<PriceObservationEntity>
 
+    @Query("SELECT * FROM price_observations WHERE productKey = :productKey AND observedAt >= :sinceMs ORDER BY observedAt ASC")
+    fun observeObservationsForProduct(productKey: String, sinceMs: Long): Flow<List<PriceObservationEntity>>
+
     @Query("SELECT * FROM price_observations WHERE watchId = :watchId AND observedAt >= :sinceMs ORDER BY observedAt ASC")
     fun observeObservationsForWatch(watchId: Long, sinceMs: Long): Flow<List<PriceObservationEntity>>
 

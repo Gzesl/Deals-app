@@ -5,8 +5,9 @@
 
     <!-- Bottom Navigation -->
     <string name="nav_deals">العروض</string>
-    <string name="nav_watches">المراقبة والتنبيهات</string>
-    <string name="nav_stores">المتاجر والروابط</string>
+    <string name="nav_bundles">البندل</string>
+    <string name="nav_watches">المراقبة</string>
+    <string name="nav_stores">المتاجر</string>
     <string name="nav_settings">الإعدادات</string>
 
     <!-- Deals Feed -->
@@ -21,9 +22,12 @@
     <string name="filter_domestic">محلي</string>
     <string name="filter_international">دولي</string>
     <string name="filter_genuine_drops">تخفيض حقيقي</string>
-    <string name="buy_now">شراء الآن</string>
-    <string name="save_deal">♡ حفظ</string>
-    <string name="saved_deal">♥ محفوظ</string>
+    <string name="buy_now">فتح في المتجر / شراء الآن</string>
+    <string name="watch_price">مراقبة السعر</string>
+    <string name="share">مشاركة</string>
+    <string name="check_for_update">البحث عن تحديث</string>
+    <string name="save_deal">حفظ</string>
+    <string name="saved_deal">محفوظ</string>
     <string name="currency_sar">ر.س</string>
     <string name="landed_breakdown">تفصيل التكلفة الواصلة</string>
     <string name="item_price_label">سعر المنتج</string>
@@ -40,7 +44,6 @@
     <string name="no_results_subtitle">تم استبعاد الإكسسوارات والقطع غير المطابقة تلقائياً. جرّب المطابقة المرنة أو تعديل الحد الأقصى للسعر.</string>
     <string name="searching_stores">جاري فحص المتاجر المفعلة…</string>
     <string name="watch_this_query">مراقبة هذا البحث</string>
-    <string name="ai_analyze">تحليل الذكاء الاصطناعي</string>
 
     <!-- Watches & Saved Deals -->
     <string name="watches_tab_active">قائمة المراقبة</string>
@@ -81,8 +84,6 @@
     <string name="settings_min_rating">أدنى تقييم للبائع</string>
     <string name="settings_min_orders">أدنى عدد طلبات</string>
     <string name="settings_customs_title">نسبة الجمارك الدولية (%)</string>
-    <string name="settings_gemini_title">تقييم الصفقات عبر Gemini (اختياري)</string>
-    <string name="settings_gemini_hint">مفتاح GEMINI_API_KEY المجاني (يُحفظ مشفراً على الجهاز)</string>
     <string name="settings_backup_title">النسخ الاحتياطي والاستعادة (JSON)</string>
     <string name="export_json">تصدير نسخة JSON</string>
     <string name="import_json">استيراد نسخة JSON</string>

@@ -86,7 +86,7 @@ class DealCheckWorker(
     companion object {
         const val CHANNEL_ID = "deal_radar_price_drops"
         private const val WORK_NAME = "deal_radar_periodic_check"
-        private const val GROUP_KEY = "com.aistudio.dealradar.GROUP_PRICE_DROPS"
+        private const val GROUP_KEY = "com.dealradar.GROUP_PRICE_DROPS"
         private const val SUMMARY_ID = 9000
 
         fun ensureChannel(context: Context) {
