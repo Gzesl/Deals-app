@@ -1,6 +1,8 @@
 package com.example.data.bundles
 
+import com.example.domain.engine.BundleComparison
 import com.example.domain.model.BundleDeal
+import com.example.domain.model.ComparisonStatus
 import kotlinx.serialization.Serializable
 
 /** A bundle the hunter has seen, with when it first/last appeared and which discovery query found it. */
@@ -24,7 +26,7 @@ data class BundleFeedSnapshot(
 
 data class MergeResult(
     val snapshot: BundleFeedSnapshot,
-    /** Bundles that are new to the feed and clearly worth it (worth a notification). */
+    /** Bundles that just became clearly worth it from real part prices (worth a notification). */
     val newHighValue: List<DiscoveredBundle>
 )
 
@@ -38,7 +40,9 @@ object BundleFeedMerger {
     fun keyOf(bundle: BundleDeal): String =
         bundle.deal.url.substringBefore('?').trimEnd('/').lowercase().ifBlank { bundle.deal.uiKey }
 
+    /** Exact savings from real prices of every part, and big enough to matter. */
     fun isHighValue(bundle: BundleDeal): Boolean {
+        if (!BundleComparison.hasRealSavings(bundle)) return false
         val savings = bundle.savingsSar ?: return false
         return savings >= HIGH_VALUE_SAVINGS_SAR || (bundle.savingsPercent ?: 0) >= HIGH_VALUE_SAVINGS_PERCENT
     }
@@ -60,8 +64,17 @@ object BundleFeedMerger {
                 byKey[key] = added
                 if (isHighValue(bundle)) newHighValue += added
             } else {
-                // Keep the newest price/savings but remember when it was first discovered
-                byKey[key] = existing.copy(bundle = bundle, seedQuery = seedQuery, lastSeenAt = nowMs)
+                // Keep the newest listing but remember when it was first discovered. Part prices already
+                // looked up stay valid while the bundle price is unchanged.
+                val samePrice = existing.bundle.deal.breakdown.totalLandedSar == bundle.deal.breakdown.totalLandedSar
+                val keepPricing = samePrice && existing.bundle.comparison != ComparisonStatus.NOT_CHECKED &&
+                    bundle.comparison == ComparisonStatus.NOT_CHECKED
+                val merged = if (keepPricing) {
+                    existing.bundle.copy(deal = bundle.deal.copy(isSaved = bundle.deal.isSaved))
+                } else {
+                    bundle
+                }
+                byKey[key] = existing.copy(bundle = merged, seedQuery = seedQuery, lastSeenAt = nowMs)
             }
         }
         val kept = byKey.values
@@ -71,11 +84,32 @@ object BundleFeedMerger {
         return MergeResult(current.copy(bundles = kept), newHighValue)
     }
 
-    /** Biggest real savings first, then bundles without a comparison, then those that cost more. */
+    /** Replaces bundles whose parts were just priced; reports those that just became high-value. */
+    fun applyPriced(current: BundleFeedSnapshot, priced: List<BundleDeal>): MergeResult {
+        val byKey = priced.associateBy { keyOf(it) }
+        val newHighValue = mutableListOf<DiscoveredBundle>()
+        val updated = current.bundles.map { item ->
+            val fresh = byKey[item.key] ?: return@map item
+            val next = item.copy(bundle = fresh)
+            if (isHighValue(fresh) && !isHighValue(item.bundle)) newHighValue += next
+            next
+        }.sortedWith(feedOrder)
+        return MergeResult(current.copy(bundles = updated), newHighValue)
+    }
+
+    /** Exact real savings first, then lower-bound savings, then unpriced; newest and cheapest within each. */
     val feedOrder: Comparator<DiscoveredBundle> =
-        compareByDescending<DiscoveredBundle> { it.bundle.savingsSar ?: 0.0 }
+        compareBy<DiscoveredBundle> { rankOf(it.bundle) }
+            .thenByDescending { it.bundle.savingsSar ?: 0.0 }
             .thenByDescending { it.lastSeenAt }
             .thenBy { it.bundle.deal.breakdown.totalLandedSar }
+
+    private fun rankOf(b: BundleDeal): Int = when {
+        b.comparison == ComparisonStatus.COMPLETE && (b.savingsSar ?: 0.0) > 0.0 -> 0
+        b.comparison == ComparisonStatus.PARTIAL && (b.savingsSar ?: 0.0) > 0.0 -> 1
+        b.comparison == ComparisonStatus.COMPLETE -> 3
+        else -> 2
+    }
 }
 
 /** Curated discovery queries covering maker kits, PC hardware, consoles and multi-packs. */

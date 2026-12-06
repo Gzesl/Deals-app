@@ -13,6 +13,7 @@ import com.example.data.update.ApkInstaller
 import com.example.data.update.AppUpdateInfo
 import com.example.data.update.UpdateCheckResult
 import com.example.data.update.UpdateChecker
+import com.example.domain.engine.BundleComparison
 import com.example.domain.engine.BundleHunter
 import com.example.domain.engine.QueryAndFilterEngine
 import com.example.domain.model.BundleDeal
@@ -25,9 +26,13 @@ import com.example.domain.model.StoreScanStatus
 import com.example.ui.components.formatSar
 import com.example.data.bundles.BundleFeedSnapshot
 import com.example.data.bundles.BundleFeedStore
+import com.example.data.bundles.BundleFeedMerger
 import com.example.data.bundles.BundleHuntRunner
+import com.example.data.bundles.ComponentPriceResolver
 import com.example.data.bundles.DiscoveredBundle
 import com.example.domain.model.BundleKind
+import com.example.domain.model.ComparisonStatus
+import com.example.domain.model.ComponentPriceStatus
 import com.example.worker.BundleHuntWorker
 import com.example.worker.DealCheckWorker
 import kotlinx.coroutines.CancellationException
@@ -87,6 +92,9 @@ data class DealsFeedState(
     val progress: Float get() = if (storesTotal == 0) 0f else storesDone.toFloat() / storesTotal
 }
 
+/** How many bundle search results get their parts priced automatically after a search. */
+private const val SEARCH_RESULTS_TO_PRICE = 3
+
 data class BundlesState(
     val queryInput: String = "",
     val isSearching: Boolean = false,
@@ -95,7 +103,6 @@ data class BundlesState(
     val storesTotal: Int = 0,
     val storesDone: Int = 0,
     val bundles: List<BundleDeal> = emptyList(),
-    val baseSinglePriceSar: Double? = null,
     val originFilter: StoreOriginFilter = StoreOriginFilter.ALL,
     val kindFilter: BundleKind? = null,
     val statusMessage: String? = null,
@@ -194,7 +201,8 @@ class DealRadarViewModel(application: Application) : AndroidViewModel(applicatio
     // ---------- always-on bundle discovery feed ----------
 
     private val bundleStore = BundleFeedStore.get(app)
-    private val bundleRunner by lazy { BundleHuntRunner(repository, bundleStore) }
+    private val bundleRunner by lazy { BundleHuntRunner(repository, bundleStore, componentResolver) }
+    private val componentResolver by lazy { ComponentPriceResolver.create(app, repository) }
     private var feedJob: Job? = null
 
     val bundleFeed: StateFlow<BundleFeedSnapshot> = bundleStore.feed
@@ -304,12 +312,69 @@ class DealRadarViewModel(application: Application) : AndroidViewModel(applicatio
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    /** True while real store prices are being looked up for the open bundle's parts. */
+    private val _bundlePricing = MutableStateFlow(false)
+    val bundlePricing: StateFlow<Boolean> = _bundlePricing.asStateFlow()
+    private var pricingJob: Job? = null
+
     fun openDealDetails(deal: DealItem, bundle: BundleDeal? = null) {
-        _selectedBundle.value = bundle
+        // Plain search results can still be kits or prebuilt PCs: split them into parts too
+        val resolved = bundle ?: BundleHunter.detect(deal.title)?.let { BundleHunter.toBundle(deal, it) }
+        _selectedBundle.value = resolved
         _selectedDeal.value = deal
+        pricingJob?.cancel()
+        _bundlePricing.value = false
+        if (resolved != null && resolved.comparison == ComparisonStatus.NOT_CHECKED) priceSelectedBundle(force = false)
+    }
+
+    /** Looks up real store prices for every part of the open bundle again, ignoring cached prices. */
+    fun recheckBundlePrices() = priceSelectedBundle(force = true)
+
+    private fun priceSelectedBundle(force: Boolean) {
+        val bundle = _selectedBundle.value ?: return
+        pricingJob?.cancel()
+        _selectedBundle.value = bundle.copy(
+            components = bundle.components.map {
+                if (it.status == ComponentPriceStatus.UNSPECIFIED) it
+                else it.copy(status = ComponentPriceStatus.PENDING, priceSar = null, sourceStoreAr = null, sourceTitle = null, sourceUrl = null)
+            },
+            comparison = ComparisonStatus.NOT_CHECKED,
+            separateTotalSar = null,
+            savingsSar = null,
+            savingsPercent = null
+        )
+        pricingJob = viewModelScope.launch {
+            _bundlePricing.value = true
+            try {
+                val priced = componentResolver.resolve(bundle, force)
+                if (_selectedBundle.value?.deal?.uiKey == bundle.deal.uiKey) _selectedBundle.value = priced
+                publishPricedBundle(priced)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                if (_selectedBundle.value?.deal?.uiKey == bundle.deal.uiKey) _selectedBundle.value = bundle
+                _uiBannerMessage.value = "تعذر جلب أسعار القطع الآن، حاول مرة أخرى"
+            } finally {
+                _bundlePricing.value = false
+            }
+        }
+    }
+
+    /** Shares freshly priced parts with the discovery feed and the bundle search results. */
+    private suspend fun publishPricedBundle(priced: BundleDeal) {
+        bundleStore.update { BundleFeedMerger.applyPriced(it, listOf(priced)).snapshot }
+        _bundlesState.update { state ->
+            state.copy(
+                bundles = state.bundles
+                    .map { if (it.deal.uiKey == priced.deal.uiKey) priced else it }
+                    .sortedWith(BundleHunter.bundleOrder)
+            )
+        }
     }
 
     fun closeDealDetails() {
+        pricingJob?.cancel()
+        _bundlePricing.value = false
         _selectedDeal.value = null
         _selectedBundle.value = null
     }
@@ -519,16 +584,15 @@ class DealRadarViewModel(application: Application) : AndroidViewModel(applicatio
                     storesTotal = storeCount * 2,
                     storesDone = 0,
                     bundles = emptyList(),
-                    baseSinglePriceSar = null,
                     statusMessage = null
                 )
             }
             val collected = mutableListOf<DealItem>()
             var finishedFlows = 0
             try {
-                // Two streams in parallel: plain singles (for the base price) and kit/bundle phrasing
+                // Two streams in parallel: the product itself (kits often match it) and kit/bundle phrasing
                 merge(
-                    repository.searchFlow(rawQuery = query, strictMode = true),
+                    repository.searchFlow(rawQuery = query, strictMode = true, allowAccessories = true),
                     repository.searchFlow(
                         rawQuery = BundleHunter.bundleSearchQuery(query),
                         strictMode = false,
@@ -541,11 +605,14 @@ class DealRadarViewModel(application: Application) : AndroidViewModel(applicatio
                             collected += event.deals
                             val unique = collected.distinctBy { it.url.ifBlank { it.uiKey } }
                             val ranked = BundleHunter.rank(query, unique)
-                            _bundlesState.update {
-                                it.copy(
-                                    bundles = ranked,
-                                    baseSinglePriceSar = ranked.firstNotNullOfOrNull { b -> b.baseSinglePriceSar },
-                                    storesDone = it.storesDone + 1
+                            _bundlesState.update { state ->
+                                // Keep part prices already looked up for bundles still in the list
+                                val priced = state.bundles
+                                    .filter { it.comparison != ComparisonStatus.NOT_CHECKED }
+                                    .associateBy { it.deal.uiKey }
+                                state.copy(
+                                    bundles = ranked.map { priced[it.deal.uiKey] ?: it }.sortedWith(BundleHunter.bundleOrder),
+                                    storesDone = state.storesDone + 1
                                 )
                             }
                         }
@@ -559,10 +626,11 @@ class DealRadarViewModel(application: Application) : AndroidViewModel(applicatio
                                         statusMessage = if (it.bundles.isEmpty()) {
                                             "لم نجد أطقماً أو بندلات لهذا المنتج حالياً"
                                         } else {
-                                            "${it.bundles.size} بندل/طقم مرتبة حسب التوفير"
+                                            "${it.bundles.size} بندل/طقم — نحسب الآن أسعار القطع من المتاجر"
                                         }
                                     )
                                 }
+                                priceTopSearchBundles()
                             }
                         }
                     }
@@ -573,6 +641,25 @@ class DealRadarViewModel(application: Application) : AndroidViewModel(applicatio
                 _bundlesState.update {
                     it.copy(isSearching = false, statusMessage = "تعذر البحث: ${e.localizedMessage ?: "خطأ في الشبكة"}")
                 }
+            }
+        }
+    }
+
+    /** Prices the parts of the first few search results so real savings show without opening each one. */
+    private suspend fun priceTopSearchBundles() {
+        val targets = _bundlesState.value.bundles
+            .filter { it.comparison == ComparisonStatus.NOT_CHECKED }
+            .take(SEARCH_RESULTS_TO_PRICE)
+        for (bundle in targets) {
+            val priced = runCatching { componentResolver.resolve(bundle) }.getOrNull() ?: continue
+            publishPricedBundle(priced)
+        }
+        if (targets.isNotEmpty()) {
+            _bundlesState.update { state ->
+                val real = state.bundles.count { BundleComparison.hasRealSavings(it) }
+                state.copy(
+                    statusMessage = "${state.bundles.size} بندل/طقم — $real منها بتوفير محسوب من أسعار حقيقية لكل قطعة"
+                )
             }
         }
     }

@@ -50,6 +50,7 @@ import com.example.data.bundles.BundleFeedSnapshot
 import com.example.data.bundles.DiscoveredBundle
 import com.example.data.prefs.BUNDLE_INTERVAL_OPTIONS_HOURS
 import com.example.domain.model.BundleDeal
+import com.example.domain.model.ComparisonStatus
 import com.example.domain.model.BundleKind
 import com.example.domain.model.DealItem
 import com.example.ui.BundlesState
@@ -254,16 +255,6 @@ fun BundlesScreen(
                     modifier = Modifier.padding(horizontal = 20.dp)
                 )
             }
-            state.baseSinglePriceSar?.let { base ->
-                item(key = "base") {
-                    Text(
-                        "أرخص سعر للمنتج منفرداً: ${formatSar(base)}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 20.dp)
-                    )
-                }
-            }
             if (!state.isSearching && searchResults.isEmpty()) {
                 item(key = "search_empty") {
                     EmptyStateCard(
@@ -314,7 +305,7 @@ fun BundlesScreen(
             } else {
                 item(key = "feed_count") {
                     Text(
-                        "${feedBundles.size} بندل مكتشف • الأعلى توفيراً أولاً",
+                        "${feedBundles.size} بندل مكتشف • التوفير المحسوب من أسعار حقيقية أولاً",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 20.dp)
@@ -377,18 +368,28 @@ fun BundleSavingsLine(bundle: BundleDeal) {
             container = BundlePurpleContainer
         )
         val savings = bundle.savingsSar
-        when {
-            savings == null -> Pill("لا يوجد سعر مفرد للمقارنة", MaterialTheme.colorScheme.onSurfaceVariant, OneUiSurface)
-            savings > 0.5 -> Pill(
-                "وفّر ${formatSar(savings)}" + (bundle.savingsPercent?.let { " ($it%)" } ?: "") + " عن الشراء منفصلاً",
-                BadgeGreen,
-                BadgeGreenContainer
-            )
-            else -> Pill("أغلى من الشراء منفصلاً بـ ${formatSar(-savings)}", BadgeAmber, BadgeAmberContainer)
+        val muted = MaterialTheme.colorScheme.onSurfaceVariant
+        when (bundle.comparison) {
+            ComparisonStatus.NOT_CHECKED -> Pill("افتح لحساب أسعار القطع", muted, OneUiSurface)
+            ComparisonStatus.UNAVAILABLE -> Pill("أسعار القطع غير متوفرة حالياً", muted, OneUiSurface)
+            ComparisonStatus.UNRELIABLE -> Pill("مقارنة غير موثوقة — التوفير مخفي", BadgeAmber, BadgeAmberContainer)
+            ComparisonStatus.PARTIAL -> if (savings != null && savings > 0.5) {
+                Pill("توفير لا يقل عن ${formatSar(savings)}", BadgeGreen, BadgeGreenContainer)
+            } else {
+                Pill("بعض القطع بلا سعر متاح", muted, OneUiSurface)
+            }
+            ComparisonStatus.COMPLETE -> when {
+                savings != null && savings > 0.5 -> Pill(
+                    "وفّر ${formatSar(savings)}" + (bundle.savingsPercent?.let { " ($it%)" } ?: "") + " عن شراء القطع منفصلة",
+                    BadgeGreen,
+                    BadgeGreenContainer
+                )
+                else -> Pill("أغلى من شراء القطع منفصلة بـ ${formatSar(-(savings ?: 0.0))}", BadgeAmber, BadgeAmberContainer)
+            }
         }
         if (bundle.components.isNotEmpty()) {
             Text(
-                bundle.components.joinToString(" • ") { it.labelAr },
+                bundle.components.joinToString(" • ") { "${it.labelAr} ${it.partName}" },
                 style = MaterialTheme.typography.labelSmall,
                 color = SamsungBlue,
                 maxLines = 1

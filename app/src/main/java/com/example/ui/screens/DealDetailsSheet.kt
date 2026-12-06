@@ -20,11 +20,13 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.GppMaybe
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.automirrored.rounded.TrendingDown
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -42,7 +44,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.PriceObservationEntity
+import com.example.domain.engine.ProductSummary
+import com.example.domain.model.BundleComponent
 import com.example.domain.model.BundleDeal
+import com.example.domain.model.ComparisonStatus
+import com.example.domain.model.ComponentPriceStatus
 import com.example.domain.model.DealBadgeType
 import com.example.domain.model.DealItem
 import com.example.ui.components.DealThumbnail
@@ -74,6 +80,8 @@ fun DealDetailsSheet(
     bundle: BundleDeal?,
     history: List<PriceObservationEntity>,
     customsRatePercent: Double,
+    isPricingParts: Boolean = false,
+    onRecheckParts: () -> Unit = {},
     onDismiss: () -> Unit,
     onWatchPrice: (DealItem) -> Unit,
     onToggleSave: (DealItem) -> Unit
@@ -128,6 +136,23 @@ fun DealDetailsSheet(
 
             TrustCard(deal)
 
+            // ---- description ----
+            SectionCard(title = "الوصف") {
+                Text(
+                    bundle?.summaryAr?.takeIf { it.isNotBlank() } ?: ProductSummary.build(deal.title, null, emptyList()),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (bundle != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "النوع: ${bundle.kind.labelAr}" + if (bundle.packCount > 1) " ×${bundle.packCount}" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
             // ---- landed cost ----
             SectionCard(title = "تفصيل التكلفة الواصلة") {
                 val b = deal.breakdown
@@ -167,36 +192,17 @@ fun DealDetailsSheet(
                 BreakdownRow("الإجمالي", formatSar(b.totalLandedSar), bold = true)
             }
 
-            // ---- bundle comparison ----
+            // ---- parts + real-price comparison ----
             if (bundle != null) {
-                SectionCard(title = "البندل مقابل الشراء منفصلاً") {
-                    BreakdownRow("نوع العرض", bundle.kind.labelAr + if (bundle.packCount > 1) " ×${bundle.packCount}" else "")
-                    bundle.baseSinglePriceSar?.let { base ->
-                        BreakdownRow(
-                            if (bundle.packCount > 1) "المنتج منفرداً × ${bundle.packCount}" else "المنتج منفرداً",
-                            formatSar(base * bundle.packCount)
-                        )
-                    }
-                    bundle.components.forEach { c ->
-                        BreakdownRow("+ ${c.labelAr} (تقديري)", formatSar(c.estimatedSar), muted = true)
-                    }
-                    bundle.separateTotalSar?.let { BreakdownRow("المجموع منفصلاً", formatSar(it)) }
-                    BreakdownRow("سعر البندل", formatSar(deal.breakdown.totalLandedSar))
+                SectionCard(title = "أسماء القطع والأسعار الحقيقية") {
+                    bundle.components.forEach { c -> ComponentRow(c) }
                     HorizontalDivider(color = OneUiOutline, modifier = Modifier.padding(vertical = 8.dp))
-                    val savings = bundle.savingsSar
-                    when {
-                        savings == null -> Text(
-                            "لم يُعثر على سعر مفرد موثوق للمقارنة في هذا البحث",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        savings > 0.5 -> BreakdownRow(
-                            "توفيرك",
-                            formatSar(savings) + (bundle.savingsPercent?.let { " ($it%)" } ?: ""),
-                            bold = true,
-                            valueColor = BadgeGreen
-                        )
-                        else -> BreakdownRow("أغلى بـ", formatSar(-savings), bold = true, valueColor = BadgeAmber)
+                    BundleTotals(bundle, isPricingParts)
+                    Spacer(Modifier.height(6.dp))
+                    TextButton(onClick = onRecheckParts, enabled = !isPricingParts, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isPricingParts) "جارٍ البحث عن أسعار القطع…" else "إعادة فحص أسعار القطع")
                     }
                 }
             }
@@ -286,6 +292,86 @@ fun DealDetailsSheet(
             Spacer(Modifier.height(8.dp))
         }
     }
+}
+
+@Composable
+private fun ComponentRow(c: BundleComponent) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                "${c.labelAr}: ${c.partName}" + if (c.quantity > 1) " ×${c.quantity}" else "",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (c.status == ComponentPriceStatus.FOUND && c.sourceStoreAr != null) {
+                Text(
+                    "من ${c.sourceStoreAr}" + (c.sourceTitle?.let { " — ${it.take(70)}" } ?: ""),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2
+                )
+            }
+        }
+        when (c.status) {
+            ComponentPriceStatus.PENDING -> CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+            ComponentPriceStatus.FOUND -> Text(
+                formatSar((c.priceSar ?: 0.0) * c.quantity),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            ComponentPriceStatus.NOT_FOUND -> Text(
+                "غير متوفر سعره حالياً",
+                style = MaterialTheme.typography.bodySmall,
+                color = BadgeAmber
+            )
+            ComponentPriceStatus.UNSPECIFIED -> Text(
+                "طراز غير محدد",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun BundleTotals(bundle: BundleDeal, isPricing: Boolean) {
+    val priced = bundle.components.count { it.status == ComponentPriceStatus.FOUND }
+    BreakdownRow("سعر البندل", formatSar(bundle.deal.breakdown.totalLandedSar), bold = true)
+    bundle.separateTotalSar?.let {
+        BreakdownRow(
+            if (bundle.comparison == ComparisonStatus.COMPLETE) "مجموع القطع منفصلة" else "مجموع القطع المسعّرة ($priced من ${bundle.components.size})",
+            formatSar(it)
+        )
+    }
+    val note: Pair<String, Color> = when {
+        isPricing || bundle.comparison == ComparisonStatus.NOT_CHECKED ->
+            "نبحث عن سعر حقيقي لكل قطعة في المتاجر المفعّلة…" to MaterialTheme.colorScheme.onSurfaceVariant
+        bundle.comparison == ComparisonStatus.UNAVAILABLE ->
+            "لا تتوفر أسعار حقيقية لقطع هذا البندل حالياً، لذلك لا نعرض توفيراً." to MaterialTheme.colorScheme.onSurfaceVariant
+        bundle.comparison == ComparisonStatus.UNRELIABLE ->
+            "الفرق كبير بشكل غير منطقي — غالباً القطع المطابقة ليست نفس المواصفات، لذلك أخفينا التوفير." to BadgeAmber
+        bundle.comparison == ComparisonStatus.PARTIAL && (bundle.savingsSar ?: 0.0) > 0.0 ->
+            "توفير لا يقل عن ${formatSar(bundle.savingsSar!!)} (بعض القطع بلا سعر متاح)" to BadgeGreen
+        bundle.comparison == ComparisonStatus.PARTIAL ->
+            "بعض القطع بلا سعر متاح، فلا يمكن حساب التوفير بدقة." to MaterialTheme.colorScheme.onSurfaceVariant
+        (bundle.savingsSar ?: 0.0) > 0.5 ->
+            "توفيرك ${formatSar(bundle.savingsSar!!)}" + (bundle.savingsPercent?.let { " ($it%)" } ?: "") to BadgeGreen
+        else -> "البندل أغلى من شراء القطع منفصلة بـ ${formatSar(-(bundle.savingsSar ?: 0.0))}" to BadgeAmber
+    }
+    Spacer(Modifier.height(4.dp))
+    Text(note.first, style = MaterialTheme.typography.titleSmall, color = note.second)
+    Text(
+        "الأسعار من نتائج حقيقية في المتاجر بعد احتساب الشحن والجمارك والضريبة؛ لا نستخدم أسعاراً تقديرية.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
 }
 
 @Composable

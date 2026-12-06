@@ -142,19 +142,24 @@ sealed class SearchEvent {
     ) : SearchEvent()
 }
 
-/** A detected multi-item kit/bundle/multi-pack with its savings estimate. */
+/**
+ * A detected kit / bundle / prebuilt / multi-pack. Savings are only ever computed from real matched
+ * store prices of the individual components (see [ComparisonStatus]); nothing is guessed.
+ */
 @Serializable
 data class BundleDeal(
     val deal: DealItem,
     val kind: BundleKind,
     val components: List<BundleComponent>,
     val packCount: Int = 1,
-    /** Cheapest live single-item price of the base product (null if none found). */
-    val baseSinglePriceSar: Double?,
-    /** Base single price + estimated component prices bought separately. */
-    val separateTotalSar: Double?,
-    val savingsSar: Double?,
-    val savingsPercent: Int?
+    /** Short Arabic description built from the listing title and extracted parts. */
+    val summaryAr: String = "",
+    val comparison: ComparisonStatus = ComparisonStatus.NOT_CHECKED,
+    /** Sum of the components that have a real price (quantity included). */
+    val separateTotalSar: Double? = null,
+    val savingsSar: Double? = null,
+    val savingsPercent: Int? = null,
+    val checkedAt: Long = 0L
 )
 
 @Serializable
@@ -166,7 +171,68 @@ enum class BundleKind(val labelAr: String) {
 }
 
 @Serializable
+enum class ComparisonStatus(val labelAr: String) {
+    /** Component prices not looked up yet. */
+    NOT_CHECKED("لم تُقارن الأسعار بعد"),
+    /** Every component has a real price: savings are exact. */
+    COMPLETE("مقارنة كاملة"),
+    /** Some components have no real price: savings shown only as a lower bound, if any. */
+    PARTIAL("مقارنة جزئية"),
+    /** No component could be priced. */
+    UNAVAILABLE("لا تتوفر أسعار منفصلة"),
+    /** Matched prices make the bundle look implausibly cheap; savings are hidden. */
+    UNRELIABLE("مقارنة غير موثوقة")
+}
+
+@Serializable
+enum class ComponentRole(val labelAr: String, val isAccessory: Boolean = false) {
+    MAIN_PRODUCT("المنتج الأساسي"),
+    CPU("المعالج"),
+    GPU("كرت الشاشة"),
+    RAM("الرام"),
+    STORAGE("التخزين"),
+    MOTHERBOARD("اللوحة الأم"),
+    PSU("مزود الطاقة", isAccessory = true),
+    CASE("الكيس / العلبة", isAccessory = true),
+    COOLER("التبريد", isAccessory = true),
+    BOARD("اللوحة / الجهاز"),
+    MEMORY_CARD("بطاقة الذاكرة", isAccessory = true),
+    CABLE("الكيبل", isAccessory = true),
+    CONTROLLER("يد التحكم", isAccessory = true),
+    GAME("اللعبة", isAccessory = true),
+    KEYBOARD("لوحة المفاتيح", isAccessory = true),
+    MOUSE("الماوس", isAccessory = true),
+    MONITOR("الشاشة", isAccessory = true),
+    HEADSET("السماعة", isAccessory = true),
+    ACCESSORY("ملحق", isAccessory = true)
+}
+
+@Serializable
+enum class ComponentPriceStatus {
+    /** Waiting for a lookup. */
+    PENDING,
+    /** A real, sanity-checked store price was matched. */
+    FOUND,
+    /** Searched, but no plausible matching listing was found. */
+    NOT_FOUND,
+    /** The listing does not name a specific model, so no honest price can be matched. */
+    UNSPECIFIED
+}
+
+@Serializable
 data class BundleComponent(
-    val labelAr: String,
-    val estimatedSar: Double
-)
+    val role: ComponentRole,
+    /** Model/part name as written in the listing, e.g. "RTX 2060 Super" or "16GB DDR4". */
+    val partName: String,
+    /** Store search used to price it; blank when the part is unspecified. */
+    val searchQuery: String,
+    val quantity: Int = 1,
+    val status: ComponentPriceStatus = ComponentPriceStatus.PENDING,
+    /** Real landed SAR price for one unit, from [sourceStoreAr]. */
+    val priceSar: Double? = null,
+    val sourceStoreAr: String? = null,
+    val sourceTitle: String? = null,
+    val sourceUrl: String? = null
+) {
+    val labelAr: String get() = role.labelAr
+}

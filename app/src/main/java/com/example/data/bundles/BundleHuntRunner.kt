@@ -2,18 +2,20 @@ package com.example.data.bundles
 
 import com.example.data.repository.DealRepository
 import com.example.domain.engine.BundleHunter
+import com.example.domain.model.ComparisonStatus
 import com.example.domain.model.DealItem
 import com.example.domain.model.SearchEvent
 import kotlinx.coroutines.flow.merge
 
 /**
- * Runs discovery: for each seed query, fetches plain singles (for the base price) and kit/bundle
- * phrasing across every enabled local and international store in parallel, ranks bundles by savings
- * and merges them into the shared feed after each seed so results appear progressively.
+ * Runs discovery: for each seed query, fetches kit/bundle listings across every enabled local and
+ * international store in parallel, merges them into the shared feed after each seed so results appear
+ * progressively, then prices the parts of a few new bundles from real store listings.
  */
 class BundleHuntRunner(
     private val repository: DealRepository,
-    private val store: BundleFeedStore
+    private val store: BundleFeedStore,
+    private val resolver: ComponentPriceResolver
 ) {
     data class Outcome(val ran: Boolean, val seeds: List<String>, val newHighValue: List<DiscoveredBundle>, val totalInFeed: Int)
 
@@ -36,6 +38,21 @@ class BundleHuntRunner(
                     BundleFeedMerger.merge(current, bundles, seed, System.currentTimeMillis()).also { result = it }.snapshot
                 }
                 result?.let { newHighValue += it.newHighValue }
+
+                // Price parts for a few still-unchecked bundles from this seed (real listings only)
+                val toPrice = store.feed.value.bundles
+                    .filter { it.seedQuery == seed && it.bundle.comparison == ComparisonStatus.NOT_CHECKED }
+                    .sortedByDescending { it.firstSeenAt }
+                    .take(PRICED_PER_SEED)
+                    .map { it.bundle }
+                if (toPrice.isNotEmpty()) {
+                    val priced = toPrice.map { runCatching { resolver.resolve(it) }.getOrDefault(it) }
+                    var pricedResult: MergeResult? = null
+                    store.update { current ->
+                        BundleFeedMerger.applyPriced(current, priced).also { pricedResult = it }.snapshot
+                    }
+                    pricedResult?.let { newHighValue += it.newHighValue }
+                }
             }
             val finalFeed = store.update { it.copy(lastRefreshAt = System.currentTimeMillis()) }
             return Outcome(ran = true, seeds = seeds, newHighValue = newHighValue, totalInFeed = finalFeed.bundles.size)
@@ -47,7 +64,7 @@ class BundleHuntRunner(
     private suspend fun collectDeals(seed: String): List<DealItem> {
         val collected = mutableListOf<DealItem>()
         merge(
-            repository.searchFlow(rawQuery = seed, strictMode = true),
+            repository.searchFlow(rawQuery = seed, strictMode = true, allowAccessories = true),
             repository.searchFlow(
                 rawQuery = BundleHunter.bundleSearchQuery(seed),
                 strictMode = false,
@@ -58,5 +75,9 @@ class BundleHuntRunner(
             if (event is SearchEvent.StoreDone) collected += event.deals
         }
         return collected.distinctBy { it.url.ifBlank { it.uiKey } }
+    }
+
+    private companion object {
+        const val PRICED_PER_SEED = 2
     }
 }

@@ -160,6 +160,7 @@ fun DealRadarRoot(viewModel: DealRadarViewModel = viewModel()) {
     val filteredBundles by viewModel.filteredBundles.collectAsStateWithLifecycle()
     val selectedDeal by viewModel.selectedDeal.collectAsStateWithLifecycle()
     val selectedBundle by viewModel.selectedBundle.collectAsStateWithLifecycle()
+    val bundlePricing by viewModel.bundlePricing.collectAsStateWithLifecycle()
     val selectedDealHistory by viewModel.selectedDealHistory.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
@@ -437,6 +438,8 @@ fun DealRadarRoot(viewModel: DealRadarViewModel = viewModel()) {
             bundle = selectedBundle?.takeIf { it.deal.uiKey == deal.uiKey },
             history = selectedDealHistory,
             customsRatePercent = settings.customsRatePercent,
+            isPricingParts = bundlePricing,
+            onRecheckParts = viewModel::recheckBundlePrices,
             onDismiss = viewModel::closeDealDetails,
             onWatchPrice = viewModel::watchDeal,
             onToggleSave = viewModel::toggleSaveDeal

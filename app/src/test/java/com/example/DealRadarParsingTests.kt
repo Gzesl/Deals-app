@@ -8,7 +8,14 @@ import com.example.data.bundles.BundleDiscovery
 import com.example.data.bundles.BundleFeedMerger
 import com.example.data.bundles.BundleFeedSnapshot
 import com.example.data.bundles.DiscoveredBundle
+import com.example.domain.engine.BundleComparison
 import com.example.domain.engine.BundleHunter
+import com.example.domain.engine.ComponentPricePicker
+import com.example.domain.engine.ProductSummary
+import com.example.domain.model.BundleComponent
+import com.example.domain.model.ComparisonStatus
+import com.example.domain.model.ComponentPriceStatus
+import com.example.domain.model.ComponentRole
 import com.example.domain.model.BundleDeal
 import com.example.domain.engine.CurrencyEngine
 import com.example.domain.engine.QueryAndFilterEngine
@@ -254,20 +261,102 @@ class DealRadarParsingTests {
     }
 
     @Test
-    fun `bundle hunter detects kits and computes savings against singles`() {
+    fun `bundle hunter detects kits without guessing any part price`() {
         val kit = BundleHunter.detect("Raspberry Pi 5 8GB Starter Kit with Case, 27W Power Supply, 64GB microSD", "raspberry pi 5")
         assertEquals(BundleKind.STARTER_KIT, kit!!.kind)
-        assertTrue(kit.components.size >= 3)
+        val roles = kit.components.map { it.role }
+        assertTrue(ComponentRole.BOARD in roles)
+        assertTrue(ComponentRole.CASE in roles)
+        assertTrue(ComponentRole.PSU in roles)
+        assertTrue(ComponentRole.MEMORY_CARD in roles)
+        assertTrue(kit.components.all { it.priceSar == null })
         assertNull(BundleHunter.detect("Raspberry Pi 5 8GB", "raspberry pi 5"))
         assertEquals(BundleKind.MULTI_PACK, BundleHunter.detect("Raspberry Pi 5 8GB (2-Pack)", "raspberry pi 5")!!.kind)
 
-        val single = deal("Raspberry Pi 5 8GB", 380.0)
-        val bundle = deal("Raspberry Pi 5 8GB Starter Kit with Case, Power Supply, microSD", 450.0)
-        val ranked = BundleHunter.rank("raspberry pi 5 8gb", listOf(single, bundle))
+        val ranked = BundleHunter.rank(
+            "raspberry pi 5 8gb",
+            listOf(deal("Raspberry Pi 5 8GB", 380.0), deal("Raspberry Pi 5 8GB Starter Kit with Case, Power Supply, microSD", 450.0))
+        )
         assertEquals(1, ranked.size)
-        assertEquals(380.0, ranked[0].baseSinglePriceSar!!, 0.01)
-        // 380 + 40 (case) + 45 (psu) + 35 (microSD) = 500 → saves 50
-        assertEquals(50.0, ranked[0].savingsSar!!, 0.01)
+        assertEquals(ComparisonStatus.NOT_CHECKED, ranked[0].comparison)
+        assertNull(ranked[0].savingsSar)
+        assertNull(ranked[0].separateTotalSar)
+    }
+
+    @Test
+    fun `prebuilt pc is split into cpu gpu ram and storage`() {
+        val title = "Gaming PC AMD Ryzen 5 5600X, RTX 2060 Super 8GB, 16GB DDR4 3200MHz RAM, 500GB NVMe SSD, 650W 80+ Bronze"
+        val d = BundleHunter.detect(title, "gaming pc")!!
+        assertEquals(BundleKind.PREBUILT, d.kind)
+        val byRole = d.components.associateBy { it.role }
+        assertEquals("Ryzen 5 5600X", byRole[ComponentRole.CPU]!!.partName)
+        assertEquals("RTX 2060 Super", byRole[ComponentRole.GPU]!!.partName)
+        assertEquals("16GB DDR4 3200", byRole[ComponentRole.RAM]!!.partName)
+        assertEquals("500GB NVMe SSD", byRole[ComponentRole.STORAGE]!!.partName)
+        assertTrue(byRole[ComponentRole.PSU]!!.partName.startsWith("650W"))
+
+        // Without a model number the CPU cannot be priced honestly
+        val vague = BundleHunter.detect("Gaming PC Ryzen 5 RTX 4060 16GB RAM 1TB SSD", "gaming pc")!!
+        val cpu = vague.components.first { it.role == ComponentRole.CPU }
+        assertEquals(ComponentPriceStatus.UNSPECIFIED, cpu.status)
+        assertEquals(ComponentPriceStatus.UNSPECIFIED, vague.components.first { it.role == ComponentRole.RAM }.status)
+    }
+
+    @Test
+    fun `comparison only uses real prices and rejects absurd savings`() {
+        fun part(role: ComponentRole, price: Double?, status: ComponentPriceStatus = if (price != null) ComponentPriceStatus.FOUND else ComponentPriceStatus.NOT_FOUND) =
+            BundleComponent(role, role.name, role.name, status = status, priceSar = price)
+
+        val complete = BundleComparison.compute(
+            3000.0,
+            listOf(part(ComponentRole.CPU, 600.0), part(ComponentRole.GPU, 1500.0), part(ComponentRole.RAM, 200.0), part(ComponentRole.STORAGE, 180.0))
+        )
+        assertEquals(ComparisonStatus.COMPLETE, complete.status)
+        assertEquals(2480.0, complete.separateTotalSar!!, 0.01)
+        assertEquals(-520.0, complete.savingsSar!!, 0.01) // the bundle costs more: shown honestly
+
+        // The old bug: ~22,267 SAR "separate" vs ~3,000 bundle (86%) must never be shown as savings
+        val absurd = BundleComparison.compute(3100.0, listOf(part(ComponentRole.CPU, 7000.0), part(ComponentRole.GPU, 15000.0)))
+        assertEquals(ComparisonStatus.UNRELIABLE, absurd.status)
+        assertNull(absurd.savingsSar)
+
+        val partial = BundleComparison.compute(3000.0, listOf(part(ComponentRole.CPU, 600.0), part(ComponentRole.GPU, null)))
+        assertEquals(ComparisonStatus.PARTIAL, partial.status)
+        assertNull(partial.savingsSar)
+
+        val none = BundleComparison.compute(3000.0, listOf(part(ComponentRole.CPU, null), part(ComponentRole.CASE, null, ComponentPriceStatus.UNSPECIFIED)))
+        assertEquals(ComparisonStatus.UNAVAILABLE, none.status)
+        assertNull(none.separateTotalSar)
+    }
+
+    @Test
+    fun `part picker rejects whole systems, laptops and out of range prices`() {
+        val gpu = BundleComponent(ComponentRole.GPU, "RTX 2060 Super", "RTX 2060 Super graphics card")
+        val candidates = listOf(
+            deal("ASUS ROG Gaming Laptop RTX 2060 Super 16GB", 4200.0),
+            deal("Gaming PC Ryzen 7 RTX 2060 Super", 22267.0),
+            deal("MSI GeForce RTX 2060 Super Ventus OC 8GB Graphics Card", 1150.0),
+            deal("Gigabyte RTX 2060 Super Windforce 8G", 1250.0),
+            deal("RTX 2060 Super sticker", 9.0)
+        )
+        val picked = ComponentPricePicker.pick(gpu, candidates, bundlePriceSar = 3100.0)
+        assertEquals(1150.0, picked!!.breakdown.totalLandedSar, 0.01)
+
+        val ram = BundleComponent(ComponentRole.RAM, "16GB DDR4", "16GB DDR4 desktop RAM")
+        assertNull(ComponentPricePicker.pick(ram, listOf(deal("Dell Laptop 16GB DDR4 512GB SSD", 2500.0)), 3100.0))
+        val unspecified = BundleComponent(ComponentRole.CASE, "كيس", "", status = ComponentPriceStatus.UNSPECIFIED)
+        assertNull(ComponentPricePicker.pick(unspecified, candidates, 3100.0))
+    }
+
+    @Test
+    fun `summary lists the parts in arabic`() {
+        val d = BundleHunter.detect("Gaming PC AMD Ryzen 5 5600X RTX 3060 16GB DDR4 1TB NVMe SSD", "")!!
+        val summary = ProductSummary.build("Gaming PC AMD Ryzen 5 5600X RTX 3060 16GB DDR4 1TB NVMe SSD", d.kind, d.components)
+        assertTrue(summary.startsWith("تجميعة كمبيوتر جاهزة"))
+        assertTrue("المعالج Ryzen 5 5600X" in summary)
+        assertTrue("كرت الشاشة RTX 3060" in summary)
+        assertTrue("الرام 16GB DDR4" in summary)
+        assertTrue("التخزين 1TB NVMe SSD" in summary)
     }
 
     @Test
@@ -303,7 +392,7 @@ class DealRadarParsingTests {
             deal = deal("Raspberry Pi 5 Kit $url", price).copy(url = url),
             kind = BundleKind.STARTER_KIT,
             components = emptyList(),
-            baseSinglePriceSar = 380.0,
+            comparison = if (savings != null) ComparisonStatus.COMPLETE else ComparisonStatus.NOT_CHECKED,
             separateTotalSar = savings?.let { price + it },
             savingsSar = savings,
             savingsPercent = savings?.let { (it / (price + it) * 100).toInt() }

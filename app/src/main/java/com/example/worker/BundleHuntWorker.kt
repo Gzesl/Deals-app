@@ -23,6 +23,7 @@ import androidx.work.WorkerParameters
 import com.example.MainActivity
 import com.example.data.bundles.BundleFeedStore
 import com.example.data.bundles.BundleHuntRunner
+import com.example.data.bundles.ComponentPriceResolver
 import com.example.data.bundles.DiscoveredBundle
 import com.example.data.prefs.AppSettings
 import com.example.data.prefs.SettingsRepository
@@ -32,8 +33,8 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Periodic background bundle hunter (default every 2 hours). Rotates through curated discovery
- * queries, refreshes the local bundle feed across local and international stores, and notifies
- * when new high-value bundles appear.
+ * queries, refreshes the local bundle feed across local and international stores, prices bundle parts
+ * from real listings, and notifies only when every part was priced and the savings are real.
  */
 class BundleHuntWorker(
     appContext: Context,
@@ -45,7 +46,7 @@ class BundleHuntWorker(
         val repository = DealRepository(context)
         val settings = repository.settingsRepository.getSettingsSync()
         val outcome = runCatching {
-            BundleHuntRunner(repository, BundleFeedStore.get(context)).hunt(seedCount = SEEDS_PER_RUN)
+            BundleHuntRunner(repository, BundleFeedStore.get(context), ComponentPriceResolver.create(context, repository)).hunt(seedCount = SEEDS_PER_RUN)
         }.getOrElse { return Result.success() } // never retry-storm the stores; next period tries again
 
         if (outcome.ran && settings.bundleNotifications && outcome.newHighValue.isNotEmpty()) {
@@ -66,7 +67,7 @@ class BundleHuntWorker(
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "بندلات جديدة", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                    description = "تنبيه عند العثور على أطقم وبندلات جديدة بتوفير ملحوظ"
+                    description = "تنبيه عند العثور على بندلات توفيرها محسوب من أسعار حقيقية لكل قطعة"
                 }
             )
         }
@@ -119,7 +120,7 @@ class BundleHuntWorker(
             val title = if (bundles.size == 1) "بندل جديد بتوفير ${formatSar(top.savingsSar ?: 0.0)}"
             else "${bundles.size} بندلات جديدة بتوفير ملحوظ"
             val lines = best.take(5).map {
-                "${it.bundle.deal.storeNameAr}: ${it.bundle.deal.title.take(60)} — وفّر ${formatSar(it.bundle.savingsSar ?: 0.0)}"
+                "${it.bundle.deal.storeNameAr}: ${it.bundle.deal.title.take(60)} — وفّر ${formatSar(it.bundle.savingsSar ?: 0.0)} مقارنة بأسعار القطع"
             }
             val intent = Intent(context, MainActivity::class.java)
                 .putExtra(EXTRA_OPEN_BUNDLES, true)
