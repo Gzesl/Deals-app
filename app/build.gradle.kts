@@ -7,8 +7,8 @@ plugins {
 
 // CI passes APP_VERSION_CODE / APP_VERSION_NAME (derived from the run number) so every build is newer
 // than the last; local builds fall back to the defaults below.
-val appVersionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 6
-val appVersionName = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "2.3.0"
+val appVersionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 7
+val appVersionName = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "2.4.0"
 
 // owner/repo whose GitHub Releases feed the in-app updater: CI env first, then the git remote.
 val updateRepo: String = run {
@@ -29,7 +29,7 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.dealradar.qrxmza"
+    applicationId = "com.gzesl.dealradar"
     minSdk = 26
     targetSdk = 35
     versionCode = appVersionCode
@@ -44,12 +44,15 @@ android {
   // Debug builds are signed with ${rootDir}/debug.keystore (restored in CI from DEBUG_KEYSTORE_BASE64)
   // so every published APK installs as an update over the previous one.
   signingConfigs {
-    create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
-      storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
+    // Optional store-signing key: used only when KEYSTORE_PATH points at an existing keystore
+    val releaseKeystore = System.getenv("KEYSTORE_PATH")?.let { file(it) }?.takeIf { it.exists() }
+    if (releaseKeystore != null) {
+      create("release") {
+        storeFile = releaseKeystore
+        storePassword = System.getenv("STORE_PASSWORD")
+        keyAlias = System.getenv("KEY_ALIAS") ?: "upload"
+        keyPassword = System.getenv("KEY_PASSWORD")
+      }
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")
@@ -64,7 +67,8 @@ android {
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      signingConfig = signingConfigs.getByName("release")
+      // Without a store key, release builds use the same fixed key as the published APKs
+      signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debugConfig")
     }
     debug {
       signingConfig = signingConfigs.getByName("debugConfig")
