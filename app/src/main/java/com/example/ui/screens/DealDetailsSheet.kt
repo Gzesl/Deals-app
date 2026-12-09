@@ -58,6 +58,7 @@ import com.example.ui.components.PriceHistoryLineChart
 import com.example.ui.components.SectionCard
 import com.example.ui.components.StorePill
 import com.example.ui.components.formatSar
+import com.example.ui.components.icon
 import com.example.ui.components.openDealInCustomTab
 import com.example.ui.components.shareDeal
 import com.example.ui.theme.AmoledBlack
@@ -115,6 +116,7 @@ fun DealDetailsSheet(
                     ) {
                         StorePill(deal)
                         HonestBadgePill(deal.badge)
+                        Pill(deal.category.labelAr, SamsungBlue, SamsungBlueContainer, icon = deal.category.icon)
                     }
                 }
             }

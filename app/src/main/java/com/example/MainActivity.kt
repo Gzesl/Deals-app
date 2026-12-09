@@ -349,6 +349,7 @@ fun DealRadarRoot(viewModel: DealRadarViewModel = viewModel()) {
                                 onCancelSearch = viewModel::cancelSearch,
                                 onQuickSuggestion = viewModel::searchWithQuickSuggestion,
                                 onSelectCategory = viewModel::selectCategory,
+                                onFilterCategory = viewModel::filterByCategory,
                                 onSelectOrigin = viewModel::selectOriginFilter,
                                 onSelectBadgeFilter = viewModel::selectBadgeFilter,
                                 onSelectSort = viewModel::selectSort,

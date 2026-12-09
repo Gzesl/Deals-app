@@ -59,7 +59,7 @@ class BundleFeedStore private constructor(private val file: File) {
 
         fun get(context: Context): BundleFeedStore =
             instance ?: synchronized(this) {
-                instance ?: BundleFeedStore(File(context.applicationContext.filesDir, "bundle_feed_v2.json")).also {
+                instance ?: BundleFeedStore(File(context.applicationContext.filesDir, "bundle_feed_v3.json")).also {
                     instance = it
                 }
             }

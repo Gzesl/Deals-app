@@ -24,8 +24,8 @@ class DealRadarApp : Application() {
         UpdateCheckWorker.ensureChannel(this)
         BundleHuntWorker.ensureChannel(this)
 
-        // Feed file from before the v2 bundle format; nothing reads it any more
-        appScope.launch { runCatching { java.io.File(filesDir, "bundle_feed.json").delete() } }
+        // Feed files from older bundle formats; nothing reads them any more
+        appScope.launch { runCatching { listOf("bundle_feed.json", "bundle_feed_v2.json").forEach { java.io.File(filesDir, it).delete() } } }
 
         appScope.launch {
             // Scheduling must never crash app startup (e.g. WorkManager not initialized in tests)

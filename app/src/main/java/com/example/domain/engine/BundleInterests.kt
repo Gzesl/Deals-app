@@ -32,12 +32,25 @@ enum class InterestCategory(
         listOf(
             "PS5" to "PS5 console bundle",
             "Nintendo Switch 2" to "Nintendo Switch 2 bundle",
-            "Meta Quest 3" to "Meta Quest 3 bundle",
             "Xbox Series X" to "Xbox Series X bundle",
             "Steam Deck" to "Steam Deck OLED bundle"
         ),
         Regex(
-            """\b(?:ps5|ps4|playstation|dualsense|nintendo|switch\s*2|switch\s+oled|xbox|steam\s+deck|rog\s+ally|legion\s+go|meta\s+quest|quest\s*3|vr\s+headset|psvr\s*2?)\b|بلايستيشن|سويتش|اكس بوكس""",
+            """\b(?:ps5|ps4|playstation|dualsense|nintendo|switch\s*2|switch\s+oled|xbox|steam\s+deck|rog\s+ally|legion\s+go)\b|بلايستيشن|سويتش|اكس بوكس""",
+            RegexOption.IGNORE_CASE
+        )
+    ),
+    VR(
+        "VR وملحقاتها",
+        listOf(
+            "Meta Quest 3" to "Meta Quest 3 bundle",
+            "Quest 3S" to "Meta Quest 3S bundle",
+            "PS VR2" to "PlayStation VR2 bundle",
+            "Quest head strap" to "Quest 3 battery head strap",
+            "VR link cable" to "Quest link cable charging dock"
+        ),
+        Regex(
+            """\b(?:meta\s+quest|quest\s?(?:2|3s?|pro)|oculus|pico\s?(?:4|neo)|ps\s?vr\s?2?|playstation\s+vr|vision\s+pro|valve\s+index|htc\s+vive|vr\s+headset|virtual\s+reality|elite\s+strap|head\s?strap|link\s+cable|vr)\b|واقع افتراضي|كويست""",
             RegexOption.IGNORE_CASE
         )
     ),
@@ -91,7 +104,7 @@ enum class InterestCategory(
 
     companion object {
         /** Most specific first, so "Raspberry Pi 5 + 7 inch display" is maker gear, not a monitor. */
-        private val PRIORITY = listOf(PRINTERS_3D, MAKER, CONSOLES, PC_HARDWARE, MONITORS_PERIPHERALS)
+        private val PRIORITY = listOf(PRINTERS_3D, VR, MAKER, CONSOLES, PC_HARDWARE, MONITORS_PERIPHERALS)
 
         fun classify(title: String, seedQuery: String = ""): InterestCategory? {
             val text = QueryAndFilterEngine.expandArabicToEnglish(QueryAndFilterEngine.normalizeDigits(title))
@@ -171,6 +184,7 @@ object BundleNoiseFilter {
     fun minimumValueSar(category: InterestCategory?): Double = when (category) {
         InterestCategory.PC_HARDWARE -> 150.0
         InterestCategory.CONSOLES -> 150.0
+        InterestCategory.VR -> 60.0
         InterestCategory.MAKER -> 40.0
         InterestCategory.MONITORS_PERIPHERALS -> 100.0
         InterestCategory.PRINTERS_3D -> 120.0

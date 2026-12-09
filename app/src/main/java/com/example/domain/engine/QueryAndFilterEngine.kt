@@ -555,38 +555,7 @@ object QueryAndFilterEngine {
         }
     }
 
-    fun inferCategory(title: String): DealCategory {
-        val lower = title.lowercase()
-        return when {
-            listOf(
-                "raspberry pi", "cyberdeck", "sbc", "orange pi", "radxa", "odroid",
-                "nvme hat", "gpio", "crowpi", "راسبيري", "سايبرديك"
-            ).any { it in lower } -> DealCategory.RASPBERRY_PI_CYBERDECK
-            listOf(
-                "crowview", "lapdock", "lapdeck", "nexdock", "portable monitor",
-                "portable display", "touchscreen monitor", "usb-c monitor", "شاشة محمولة", "لابديك"
-            ).any { it in lower } -> DealCategory.PORTABLE_MONITORS_LAPDECK
-            listOf(
-                "foldable keyboard", "folding keyboard", "mini keyboard", "pocket keyboard",
-                "bluetooth keyboard", "mechanical keyboard", "كيبورد"
-            ).any { it in lower } -> DealCategory.MOBILE_KEYBOARDS
-            listOf(
-                "usb-c hub", "usb c hub", "type-c hub", "hdmi pd", "dex", "docking station",
-                "multiport", "usb-c to hdmi", "usb c adapter", "هوب", "ديكس"
-            ).any { it in lower } -> DealCategory.USBC_DEX_HUBS
-            listOf("galaxy s", "iphone", "pixel", "xiaomi", "smartphone", "جوال", "هاتف", "5g").any { it in lower } ->
-                DealCategory.SMARTPHONES
-            listOf("laptop", "macbook", "rtx", "ryzen", "intel", "gpu", "ssd", "monitor", "لابتوب", "شاشة", "معالج").any { it in lower } ->
-                DealCategory.COMPUTING
-            listOf("ps5", "playstation", "xbox", "nintendo", "switch", "steam deck", "بلايستيشن", "سويتش").any { it in lower } ->
-                DealCategory.GAMING
-            listOf("coffee", "espresso", "delonghi", "dyson", "vacuum", "washer", "fridge", "قهوة", "مكنسة", "ثلاجة", "مكيف").any { it in lower } ->
-                DealCategory.APPLIANCES
-            listOf("buds", "airpods", "headphone", "headset", "watch", "سماعة", "ساعة").any { it in lower } ->
-                DealCategory.AUDIO_WEARABLES
-            else -> DealCategory.OTHER
-        }
-    }
+    fun inferCategory(title: String): DealCategory = CategoryClassifier.classify(title)
 
     private val STOP_WORDS = setOf(
         "the", "and", "for", "with", "new", "from", "in", "on", "of", "to",

@@ -21,16 +21,19 @@ enum class DealBadgeType(val labelAr: String, val emoji: String) {
 @Serializable
 enum class DealCategory(val labelAr: String, val defaultSearchQuery: String? = null) {
     ALL("الكل"),
-    RASPBERRY_PI_CYBERDECK("راسبيري باي وقطع سايبرديك", "Raspberry Pi 5 8GB"),
-    PORTABLE_MONITORS_LAPDECK("شاشات محمولة ولابديك", "portable monitor USB-C"),
-    MOBILE_KEYBOARDS("كيبوردات متنقلة", "foldable keyboard"),
-    USBC_DEX_HUBS("محولات USB-C وDeX", "USB-C hub HDMI PD"),
-    SMARTPHONES("جوالات"),
-    COMPUTING("لابتوب وهاردوير"),
-    GAMING("ألعاب"),
-    APPLIANCES("أجهزة منزلية"),
-    AUDIO_WEARABLES("سماعات وساعات"),
-    OTHER("متنوع")
+    VR("VR وملحقاتها", "Meta Quest 3"),
+    GAMING("الألعاب والمنصات", "PS5"),
+    COMPUTING("الكمبيوتر ومكوناته", "RTX 5070"),
+    PERIPHERALS_AUDIO("الطرفيات والصوتيات", "gaming monitor"),
+    MOBILE_TABLETS("الجوالات واللوحيات", "Galaxy S26"),
+    NETWORKING("الشبكات والراوترات", "Wi-Fi 7 router"),
+    TV_ENTERTAINMENT("الشاشات والترفيه", "smart TV 65"),
+    HOME_APPLIANCES("الأجهزة المنزلية", "robot vacuum"),
+    CAR("مستلزمات السيارات", "dash cam"),
+    PERFUME_CARE("العطور والعناية الشخصية", "perfume"),
+    FASHION_SPORT("الأزياء والرياضة", "running shoes"),
+    MAKER("راسبيري باي والإلكترونيات", "Raspberry Pi 5"),
+    GENERAL("عروض وكوبونات عامة")
 }
 
 /**

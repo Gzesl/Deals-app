@@ -149,12 +149,21 @@ fun OriginFilterRow(
 }
 
 @Composable
-fun AppFilterChip(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun AppFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null
+) {
     FilterChip(
         selected = selected,
         onClick = onClick,
         label = {
             Text(label, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(vertical = 2.dp))
+        },
+        leadingIcon = icon?.let { vector ->
+            { androidx.compose.material3.Icon(vector, contentDescription = null, modifier = Modifier.size(16.dp)) }
         },
         shape = CircleShape,
         colors = FilterChipDefaults.filterChipColors(

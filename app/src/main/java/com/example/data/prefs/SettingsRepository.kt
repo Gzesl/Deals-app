@@ -39,6 +39,9 @@ data class AppSettings(
 
 const val DEFAULT_BUNDLE_INTERVAL_HOURS = 2
 val DEFAULT_INTEREST_CATEGORIES: Set<String> = InterestCategory.entries.map { it.name }.toSet()
+
+/** The interest areas of the first release that had them (before VR got its own area). */
+private val LEGACY_INTEREST_CATEGORIES = setOf("PC_HARDWARE", "CONSOLES", "MAKER", "MONITORS_PERIPHERALS", "PRINTERS_3D")
 val BUNDLE_INTERVAL_OPTIONS_HOURS = listOf(1, 2, 3, 6)
 
 class SettingsRepository(private val context: Context) {
@@ -55,6 +58,8 @@ class SettingsRepository(private val context: Context) {
         val BUNDLE_NOTIFICATIONS = booleanPreferencesKey("bundle_notifications")
         val INTEREST_CATEGORIES = stringSetPreferencesKey("interest_categories")
         val CUSTOM_INTERESTS = stringSetPreferencesKey("custom_interests")
+        /** Interest areas the user has already seen; areas added in later versions start enabled. */
+        val KNOWN_INTEREST_CATEGORIES = stringSetPreferencesKey("known_interest_categories")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -69,7 +74,10 @@ class SettingsRepository(private val context: Context) {
             lastBackgroundCheckAt = prefs[Keys.LAST_BACKGROUND_CHECK_AT] ?: 0L,
             bundleIntervalHours = prefs[Keys.BUNDLE_INTERVAL_HOURS] ?: DEFAULT_BUNDLE_INTERVAL_HOURS,
             bundleNotifications = prefs[Keys.BUNDLE_NOTIFICATIONS] ?: true,
-            interestCategories = prefs[Keys.INTEREST_CATEGORIES] ?: DEFAULT_INTEREST_CATEGORIES,
+            interestCategories = prefs[Keys.INTEREST_CATEGORIES]?.let { stored ->
+                val known = prefs[Keys.KNOWN_INTEREST_CATEGORIES] ?: LEGACY_INTEREST_CATEGORIES
+                (stored + (DEFAULT_INTEREST_CATEGORIES - known)).intersect(DEFAULT_INTEREST_CATEGORIES)
+            } ?: DEFAULT_INTEREST_CATEGORIES,
             customInterests = prefs[Keys.CUSTOM_INTERESTS] ?: emptySet()
         )
     }
@@ -127,10 +135,16 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setInterestCategoryEnabled(name: String, enabled: Boolean) {
         context.settingsDataStore.edit { prefs ->
-            val current = prefs[Keys.INTEREST_CATEGORIES] ?: DEFAULT_INTEREST_CATEGORIES
+            val known = prefs[Keys.KNOWN_INTEREST_CATEGORIES] ?: LEGACY_INTEREST_CATEGORIES
+            val current = prefs[Keys.INTEREST_CATEGORIES]
+                ?.let { (it + (DEFAULT_INTEREST_CATEGORIES - known)).intersect(DEFAULT_INTEREST_CATEGORIES) }
+                ?: DEFAULT_INTEREST_CATEGORIES
             val next = if (enabled) current + name else current - name
             // At least one area must stay on, otherwise the hunter would have nothing to look for
-            if (next.isNotEmpty()) prefs[Keys.INTEREST_CATEGORIES] = next
+            if (next.isNotEmpty()) {
+                prefs[Keys.INTEREST_CATEGORIES] = next
+                prefs[Keys.KNOWN_INTEREST_CATEGORIES] = DEFAULT_INTEREST_CATEGORIES
+            }
         }
     }
 
@@ -169,6 +183,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.BUNDLE_INTERVAL_HOURS] = settings.bundleIntervalHours
             prefs[Keys.BUNDLE_NOTIFICATIONS] = settings.bundleNotifications
             prefs[Keys.INTEREST_CATEGORIES] = settings.interestCategories.ifEmpty { DEFAULT_INTEREST_CATEGORIES }
+            prefs[Keys.KNOWN_INTEREST_CATEGORIES] = DEFAULT_INTEREST_CATEGORIES
             prefs[Keys.CUSTOM_INTERESTS] = settings.customInterests
         }
     }

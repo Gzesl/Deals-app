@@ -454,6 +454,11 @@ class DealRadarViewModel(application: Application) : AndroidViewModel(applicatio
         if (s.hasSearchedOnce && s.queryInput.isNotBlank()) searchDeals()
     }
 
+    /** Filters the current results by [category] without starting a new search. */
+    fun filterByCategory(category: DealCategory) {
+        _dealsFeedState.update { it.copy(selectedCategory = category) }
+    }
+
     fun selectCategory(category: DealCategory) {
         val state = _dealsFeedState.value
         val defaultQuery = category.defaultSearchQuery

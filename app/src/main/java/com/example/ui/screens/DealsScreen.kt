@@ -39,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -51,7 +52,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.domain.engine.CategoryClassifier
 import com.example.domain.model.DealCategory
+import com.example.ui.components.CategoryChipRow
+import com.example.ui.components.icon
+import androidx.compose.material3.AssistChip
 import com.example.domain.model.DealItem
 import com.example.domain.model.StoreScanOutcome
 import com.example.domain.model.StoreScanStatus
@@ -95,6 +100,7 @@ fun DealsScreen(
     onCancelSearch: () -> Unit,
     onQuickSuggestion: (String) -> Unit,
     onSelectCategory: (DealCategory) -> Unit,
+    onFilterCategory: (DealCategory) -> Unit,
     onSelectOrigin: (StoreOriginFilter) -> Unit,
     onSelectBadgeFilter: (BadgeFilter) -> Unit,
     onSelectSort: (DealSort) -> Unit,
@@ -199,6 +205,24 @@ fun DealsScreen(
             }
         }
 
+        // ---- categories (always visible) + a suggestion for what is typed ----
+        item(key = "categories") {
+            val counts = remember(state.rawDeals) { state.rawDeals.groupingBy { it.category }.eachCount() }
+            val suggested = remember(state.queryInput) { CategoryClassifier.suggest(state.queryInput) }
+            Column {
+                CategoryChipRow(selected = state.selectedCategory, counts = counts, onSelect = onSelectCategory)
+                if (suggested != null && suggested != state.selectedCategory) {
+                    Spacer(Modifier.height(6.dp))
+                    AssistChip(
+                        onClick = { onFilterCategory(suggested) },
+                        label = { Text("تصنيف مقترح: ${suggested.labelAr}", style = MaterialTheme.typography.labelMedium) },
+                        leadingIcon = { Icon(suggested.icon, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                }
+            }
+        }
+
         item(key = "filters") {
             AnimatedVisibility(visible = showFilters) {
                 SectionCard(modifier = Modifier.padding(horizontal = 16.dp), title = "تصفية وترتيب") {
@@ -220,11 +244,6 @@ fun DealsScreen(
                     ChipLine(label = "التصنيف الحقيقي") {
                         BadgeFilter.entries.forEach { b ->
                             AppFilterChip(b.labelAr, state.badgeFilter == b, { onSelectBadgeFilter(b) })
-                        }
-                    }
-                    ChipLine(label = "الفئة") {
-                        DealCategory.entries.forEach { c ->
-                            AppFilterChip(c.labelAr, state.selectedCategory == c, { onSelectCategory(c) })
                         }
                     }
                 }

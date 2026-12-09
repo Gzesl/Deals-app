@@ -11,6 +11,7 @@ import com.example.data.bundles.DiscoveredBundle
 import com.example.domain.engine.BundleComparison
 import com.example.domain.engine.BundleHunter
 import com.example.domain.engine.BundleNoiseFilter
+import com.example.domain.engine.CategoryClassifier
 import com.example.domain.engine.InterestCategory
 import com.example.domain.engine.InterestSeeds
 import com.example.domain.engine.ListingDedup
@@ -424,7 +425,7 @@ class DealRadarParsingTests {
     @Test
     fun `interest seeds interleave enabled areas, include my interests and wrap around`() {
         val all = BundleDiscovery.seeds(InterestCategory.entries.map { it.name }.toSet(), listOf("Steam Deck OLED"))
-        assertEquals(InterestCategory.entries.toSet(), all.take(6).mapNotNull { it.category }.toSet())
+        assertEquals(InterestCategory.entries.toSet(), all.take(InterestCategory.entries.size + 1).mapNotNull { it.category }.toSet())
         assertTrue(all.any { it.query == "Steam Deck OLED" })
 
         val onlyPrinters = BundleDiscovery.seeds(setOf(InterestCategory.PRINTERS_3D.name), emptyList())
@@ -501,11 +502,40 @@ class DealRadarParsingTests {
         assertNull(ComponentPricePicker.pick(stick, listOf(deal("Kingston Fury 32GB (2x16GB) DDR5 6000 RAM", 520.0)), 600.0))
     }
 
+    @Test
+    fun `deals are auto-tagged into public categories with vr taking priority`() {
+        fun c(t: String) = CategoryClassifier.classify(t)
+        assertEquals(DealCategory.VR, c("Meta Quest 3 512GB"))
+        assertEquals(DealCategory.VR, c("BOBOVR M3 Pro Battery Head Strap for Quest 3"))
+        assertEquals(DealCategory.VR, c("Link Cable 5m for Oculus Quest 2"))
+        assertEquals(DealCategory.VR, c("Quest 3 Touch Plus Controller"))
+        assertEquals(DealCategory.VR, c("PlayStation VR2 Horizon Bundle"))
+        assertEquals(DealCategory.VR, c("نظارة واقع افتراضي كويست 3"))
+        assertEquals(DealCategory.MAKER, c("Raspberry Pi Pico 2 W"))
+        assertEquals(DealCategory.GAMING, c("PS5 Slim Digital Console"))
+        assertEquals(DealCategory.GAMING, c("DualSense Wireless Controller"))
+        assertEquals(DealCategory.COMPUTING, c("MSI GeForce RTX 5070 12GB"))
+        assertEquals(DealCategory.PERIPHERALS_AUDIO, c("LG UltraGear 27 inch QHD gaming monitor 180Hz"))
+        assertEquals(DealCategory.MOBILE_TABLETS, c("Samsung Galaxy S26 Ultra 512GB"))
+        assertEquals(DealCategory.MOBILE_TABLETS, c("Anker GaN Charger 65W"))
+        assertEquals(DealCategory.NETWORKING, c("TP-Link Deco BE65 Wi-Fi 7 Mesh System"))
+        assertEquals(DealCategory.TV_ENTERTAINMENT, c("Samsung 65 inch Neo QLED Smart TV"))
+        assertEquals(DealCategory.HOME_APPLIANCES, c("Roborock S8 Robot Vacuum"))
+        assertEquals(DealCategory.CAR, c("70mai 4K Dash Cam"))
+        assertEquals(DealCategory.CAR, c("Baseus Car Charger 100W"))
+        assertEquals(DealCategory.PERFUME_CARE, c("Dior Sauvage Eau de Parfum 100ml"))
+        assertEquals(DealCategory.FASHION_SPORT, c("Nike Pegasus 41 Running Shoes"))
+        assertEquals(DealCategory.GENERAL, c("Noon promo code 15% off"))
+        assertEquals(DealCategory.GENERAL, c("Something unrelated"))
+        assertEquals(DealCategory.VR, CategoryClassifier.suggest("quest 3"))
+        assertNull(CategoryClassifier.suggest(""))
+    }
+
     private fun deal(title: String, priceSar: Double) = DealItem(
         id = title, uiKey = title, title = title, storeId = "s", storeNameAr = "s", url = "https://x/$title",
         liveSearchUrl = "https://x", imageUrl = null, isDomestic = true, originalPrice = priceSar,
         originalCurrency = "SAR", wasPriceOriginal = null, wasPriceSar = null,
         breakdown = LandedCostBreakdown(priceSar, 0.0, 0.0, 0.0, priceSar),
-        discountPercent = 0, badge = DealBadgeType.NEW_TRACKED, category = DealCategory.OTHER
+        discountPercent = 0, badge = DealBadgeType.NEW_TRACKED, category = DealCategory.GENERAL
     )
 }
